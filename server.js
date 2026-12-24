@@ -30,36 +30,6 @@ const YTDLP = process.env.YTDLP_PATH || localBin || 'yt-dlp';
 const localFfmpeg = ['ffmpeg', 'ffmpeg.exe'].map((n) => path.join(__dirname, 'bin', n)).find((p) => fs.existsSync(p));
 const FFMPEG = process.env.FFMPEG_PATH || localFfmpeg || 'ffmpeg';
 let ffmpegOk = false;
-
-// Hàng đợi chung: tối đa MAX_JOBS tiến trình yt-dlp/ffmpeg chạy cùng lúc trên cả server
-const MAX_JOBS = Number(process.env.MAX_JOBS) || 2;
-let runningJobs = 0;
-const jobQueue = [];
-function acquireSlot() {
-  return new Promise((resolve) => {
-    const start = () => {
-      runningJobs++;
-      let done = false;
-      resolve(() => {
-        if (done) return;
-        done = true;
-        runningJobs--;
-        const next = jobQueue.shift();
-        if (next) next();
-      });
-    };
-    if (runningJobs < MAX_JOBS) start();
-    else jobQueue.push(start);
-  });
-}
-async function withSlot(job) {
-  const release = await acquireSlot();
-  try {
-    return await job();
-  } finally {
-    release();
-  }
-}
 execFile(FFMPEG, ['-version'], { timeout: 15000 }, (err, stdout) => {
   ffmpegOk = !err;
   console.log(
@@ -245,7 +215,7 @@ async function probeDimensions(url, headers) {
   } catch {
     return null;
   }
-  return withSlot(() => new Promise((resolve) => {
+  return new Promise((resolve) => {
     // ffmpeg -i không có file ra sẽ báo lỗi, nhưng vẫn in thông tin luồng ở stderr
     execFile(FFMPEG, ['-hide_banner', '-headers', ffHeaders(pickHeaders(headers)), '-i', url], { timeout: 10000 }, (_e, _o, stderr) => {
       const text = String(stderr || '');
@@ -256,7 +226,7 @@ async function probeDimensions(url, headers) {
       const hasAudio = /Stream #[^\n]*Audio:/.test(text);
       resolve({ ...(rotated ? { width: h, height: w } : { width: w, height: h }), hasAudio });
     });
-  }));
+  });
 }
 
 async function measure(o) {
@@ -266,8 +236,7 @@ async function measure(o) {
     const url = o.merge ? o.merge.video : o.url;
     const headers = o.merge ? o.merge.vh : o.headers;
     const [dim, video, audio] = await Promise.all([
-      // đã biết kích thước và tiếng (luồng DASH ghép, hoặc bản cố ý không tiếng) → khỏi chạy ffmpeg
-      width && height && (o.merge || o.silent) ? null : probeDimensions(url, headers),
+      probeDimensions(url, headers),
       probeBytes(url, headers),
       o.merge ? probeBytes(o.merge.audio, o.merge.ah) : 0,
     ]);
@@ -300,9 +269,21 @@ async function measure(o) {
 const hasLogo = (o) => (/\blogo\b/.test(o.note || '') ? 1 : 0);
 const isH265 = (o) => (o.codec === 'H.265' ? 1 : 0);
 
+// Lọc trước khi đo: chỉ giữ bản nét nhất + bản tốt nhất đã có sẵn hình và tiếng (khỏi ghép)
+function pickOptions(options) {
+  const rank = (a, b) => resOf(b) - resOf(a) || hasLogo(a) - hasLogo(b) || isH265(a) - isH265(b);
+  const largest = [...options].sort(rank)[0];
+  const ready = options.filter((o) => !o.merge && !o.silent && o.note !== 'no audio').sort(rank)[0];
+  if (!ready) return largest ? [largest] : [];
+  // bản nét nhất không cao hơn bản có sẵn → một bản là đủ
+  if (resOf(ready) && resOf(largest) <= resOf(ready)) return [ready];
+  return largest === ready ? [ready] : [ready, largest];
+}
+
 // onProgress (chỉ khi bài có hơn 1 video): số video đã đo xong và % số bản đã đo
 async function describeVideos(result, onProgress) {
   const videos = result.media.filter((m) => m.type === 'video');
+  for (const m of videos) m.options = pickOptions(m.options);
   const allOptions = videos.reduce((n, m) => n + m.options.length, 0);
   let doneVideos = 0;
   let doneOptions = 0;
@@ -326,7 +307,7 @@ async function describeVideos(result, onProgress) {
     const seen = new Set();
     m.options = measured
       // cùng khung hình: ưu tiên bản không logo, rồi H.264, rồi bản nặng nhất
-      .sort((a, b) => b.area - a.area || hasLogo(a) - hasLogo(b) || isH265(a) - isH265(b) || b.bytes - a.bytes)
+      .sort((a, b) => b.area - a.area || hasLogo(a) - hasLogo(b) || isH265(a) - isH265(b) || !!a.merge - !!b.merge || b.bytes - a.bytes)
       .filter((o) => !o.key || (!seen.has(o.key) && seen.add(o.key)))
       .reverse(); // hiển thị từ thấp đến cao, bản cao nhất nằm dưới cùng
     doneVideos++;
@@ -340,15 +321,6 @@ async function describeVideos(result, onProgress) {
 /* ------------------------------------------------------------------ */
 
 const store = new Map();
-const MERGED_TTL = 10 * 60 * 1000;
-setInterval(() => {
-  for (const v of store.values()) {
-    if (v.mergedPath && Date.now() - v.mergedAt > MERGED_TTL) {
-      fs.unlink(v.mergedPath, () => {});
-      delete v.mergedPath; // bấm tải lại thì ghép lại
-    }
-  }
-}, 60 * 1000).unref();
 setInterval(() => {
   const now = Date.now();
   for (const [id, v] of store) {
@@ -523,10 +495,6 @@ async function viaVx(url) {
 
 // --- yt-dlp: TikTok, Instagram, Facebook (và dự phòng cho X) ----
 function runYtdlp(url, platform) {
-  return withSlot(() => execYtdlp(url, platform));
-}
-
-function execYtdlp(url, platform) {
   const args = ['-J', '--no-warnings', '--skip-download', '--playlist-end', '20', '--socket-timeout', '20'];
   if (COOKIE_FILE && (platform === 'x' || platform === 'instagram' || platform === 'facebook' || platform === 'reddit')) {
     args.push('--cookies', COOKIE_FILE);
@@ -1052,7 +1020,7 @@ async function viaFbPage(url) {
     signal: AbortSignal.timeout(25000),
   });
   const html = await r.text();
-  if (/\/login(\.php|\/)/.test(r.url)) {
+  if (/\/login(\.php|\/)|\/index\.php\?(?:.*&)?next=/.test(r.url)) {
     console.warn('[facebook] login page returned: cookies expired, export fresh ones');
     throw new UserError('Facebook content is temporarily unavailable. Please try again later.');
   }
@@ -1421,27 +1389,16 @@ setInterval(() => {
   }
 }, 10 * 60 * 1000).unref();
 
-function allow(key, max) {
-  const now = Date.now();
-  const arr = (hits.get(key) || []).filter((t) => now - t < 600000);
-  if (arr.length >= max) return false;
-  arr.push(now);
-  hits.set(key, arr);
-  return true;
-}
-
-const TOO_FAST = 'You are going too fast, please try again in a few minutes.';
-
 function rateLimit(req, res, next) {
-  if (!allow(req.ip, 30)) return res.status(429).json({ error: TOO_FAST });
+  const now = Date.now();
+  const arr = (hits.get(req.ip) || []).filter((t) => now - t < 600000);
+  if (arr.length >= 30) {
+    return res.status(429).json({ error: 'You are going too fast, please try again in a few minutes.' });
+  }
+  arr.push(now);
+  hits.set(req.ip, arr);
   next();
 }
-
-// Giới hạn riêng cho tải file: 60 lượt / 10 phút mỗi IP
-app.use('/api/file', (req, res, next) => {
-  if (!allow('file:' + req.ip, 60)) return res.status(429).send(TOO_FAST);
-  next();
-});
 
 app.get('/api/health', (req, res) => {
   res.json({ ok: true, media: !!ytdlpVersion, merge: ffmpegOk, cookies: !!COOKIE_FILE });
@@ -1558,8 +1515,7 @@ function ensureMerged(id, it) {
   const job = (async () => {
     await assertPublicHost(it.merge.video);
     await assertPublicHost(it.merge.audio);
-    it.mergedPath = await withSlot(() => runFfmpeg(it.merge, out, (p) => { it.pct = p; }));
-    it.mergedAt = Date.now();
+    it.mergedPath = await runFfmpeg(it.merge, out, (p) => { it.pct = p; });
     return it.mergedPath;
   })().finally(() => {
     activeMerges--;
@@ -1585,7 +1541,6 @@ app.get('/api/prepare/:id', (req, res) => {
   }
   if (!merging.has(id)) {
     if (activeMerges >= 2) return res.json({ ready: false, queued: true, pct: 0 });
-    if (!allow('merge:' + req.ip, 30)) return res.status(429).json({ error: TOO_FAST });
     ensureMerged(id, it).catch((e) => {
       console.warn('[merge] ' + e.message);
       it.mergeError = e.message === BUSY ? BUSY : 'Could not prepare the video. Please try again.';
@@ -1599,7 +1554,6 @@ app.get('/api/file/:id', async (req, res, next) => {
   if (!it || !it.merge || it.exp < Date.now()) return next();
   try {
     const file = await ensureMerged(req.params.id, it);
-    it.mergedAt = Date.now();
     res.setHeader('Content-Type', 'video/mp4');
     res.setHeader('Content-Disposition', `attachment; filename="${it.filename}"`);
     res.sendFile(file);
@@ -1609,9 +1563,7 @@ app.get('/api/file/:id', async (req, res, next) => {
   }
 });
 
-async function streamViaYtdlp(postUrl, it, req, res) {
-  const release = await acquireSlot();
-  if (res.destroyed) return release(); // người dùng đã huỷ trong lúc chờ
+function streamViaYtdlp(postUrl, it, req, res) {
   // tải đúng bản người dùng chọn; nếu mã định dạng đã đổi thì lấy bản cùng kích thước
   const sz = it.ytdlpSize;
   const format = [it.ytdlpFormat, sz && `best[width=${sz.width}][height=${sz.height}]`, 'best[ext=mp4]', 'best']
@@ -1635,16 +1587,12 @@ async function streamViaYtdlp(postUrl, it, req, res) {
     child.stdout.pipe(res);
   });
   child.on('close', (code) => {
-    release();
     if (code !== 0 && !started) {
       console.warn('[ytdlp-stream] ' + errText.slice(-300));
       if (!res.headersSent) res.status(502).send('Could not download the file. Please try again.');
     }
   });
-  res.on('close', () => {
-    child.stdout.destroy();
-    child.kill('SIGKILL');
-  });
+  res.on('close', () => child.kill('SIGKILL'));
 }
 
 app.get('/api/file/:id', (req, res, next) => {
