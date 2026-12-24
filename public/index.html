@@ -1,0 +1,593 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Social Media Saver</title>
+<link rel="icon" type="image/png" href="favicon.png">
+<meta name="description" content="Paste a post link from X, TikTok, Instagram, Facebook or Reddit to download videos and GIFs, plus original photos from Instagram.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700&family=Instrument+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
+<style>
+  :root {
+    --paper: #edf0f3;
+    --surface: #ffffff;
+    --ink: #121a22;
+    --muted: #5a6772;
+    --line: #c9d1d9;
+    --accent: #2b44ff;
+    --accent-ink: #ffffff;
+    --ok: #0e8a5f;
+    --bad: #c4251c;
+    --radius: 6px;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --paper: #0f151b;
+      --surface: #172029;
+      --ink: #e8edf2;
+      --muted: #93a1ae;
+      --line: #2c3945;
+      --accent: #6f82ff;
+      --accent-ink: #0b1020;
+      --ok: #3ccf98;
+      --bad: #ff7b72;
+      color-scheme: dark;
+    }
+  }
+  * { box-sizing: border-box; }
+  html { scroll-padding-top: 16px; }
+  body {
+    margin: 0;
+    background: var(--paper);
+    color: var(--ink);
+    font: 400 16px/1.55 "Instrument Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  main { max-width: 760px; margin: 0 auto; padding: 56px 20px 80px; }
+
+  h1 {
+    font: 700 clamp(2rem, 6vw, 3.1rem)/1.08 "Bricolage Grotesque", "Instrument Sans", sans-serif;
+    letter-spacing: -0.02em;
+    margin: 0 0 28px;
+    max-width: 16ch;
+  }
+
+  /* Logo + tên ứng dụng */
+  .brand {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: clamp(12px, 3vw, 20px);
+    max-width: none;
+    font-size: clamp(2.1rem, 6.6vw, 3.2rem);
+  }
+  .brand img { width: clamp(72px, 17vw, 110px); height: auto; flex: none; }
+  /* Chữ chuyển màu: X → TikTok → Instagram → Facebook */
+  .brand span {
+    /* lớp 1: vệt sáng trắng, lớp 2: màu chữ */
+    background:
+      linear-gradient(105deg, transparent 30%, #fff 50%, transparent 70%) -70% 0 / 40% 100% no-repeat,
+      linear-gradient(90deg, var(--ink) 0%, #25c9d0 25%, #fe2c55 48%, #d62976 68%, #1877f2 84%, #ff4500 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    padding-bottom: .08em;
+    animation: shine 2.4s ease-in-out 1s 1 forwards; /* chỉ chạy 1 lần khi mở trang */
+  }
+  @keyframes shine { to { background-position: 170% 0, 0 0; } }
+
+  .intro { margin: 0 0 14px; color: var(--muted); text-align: left; font-size: clamp(.78rem, 3.5vw, .9rem); }
+
+  /* Ô nhập: một "khe" lớn là điểm nhấn duy nhất của trang */
+  .slot {
+    display: flex;
+    gap: 0;
+    background: var(--surface);
+    border: 2px solid var(--ink);
+    border-radius: var(--radius);
+    transition: border-color .15s;
+  }
+  .slot:focus-within { border-color: var(--accent); }
+  .slot input {
+    flex: 1;
+    min-width: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-size: 1.05rem;
+    padding: 18px 16px;
+    outline: none;
+  }
+  .slot input::placeholder { color: var(--muted); }
+  .slot button {
+    font: 600 1rem "Instrument Sans", sans-serif;
+    border: 0;
+    cursor: pointer;
+    padding: 0 20px;
+  }
+  .paste {
+    background: transparent;
+    color: var(--muted);
+    border-left: 1px solid var(--line) !important;
+  }
+  .paste:hover { color: var(--ink); }
+  .go {
+    background: var(--accent);
+    color: var(--accent-ink);
+    border-radius: 0 3px 3px 0;
+  }
+  .go:hover { filter: brightness(1.08); }
+  .go[disabled] { opacity: .6; cursor: progress; }
+  button:focus-visible, a:focus-visible, input:focus-visible {
+    outline: 3px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  .platforms {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 22px;
+    margin: 14px 2px 0;
+    color: var(--muted);
+    font-size: 1.5rem;
+    line-height: 1;
+  }
+  .platforms span {
+    display: inline-flex; align-items: center;
+    padding: 2px 2px 6px; border-bottom: 2px solid transparent;
+    transition: color .15s, border-color .15s;
+  }
+  .platforms span.on { color: var(--ink); border-color: var(--accent); }
+
+  .status { margin: 28px 2px 0; color: var(--muted); }
+  .status:empty { display: none; } /* rỗng thì không chiếm chỗ */
+  .tasks:not([hidden]) + .status { margin-top: 14px; }
+  .status.error { color: var(--bad); font-weight: 500; }
+  .spin {
+    display: inline-block; width: 14px; height: 14px; margin-right: 8px; vertical-align: -2px;
+    border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%;
+    animation: spin .8s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* Các tác vụ đang xử lý: hiện khi đang chạy, tự ẩn khi xong */
+  .tasks { list-style: none; margin: 22px 0 0; padding: 0; display: grid; gap: 8px; overflow: hidden; }
+  .tasks[hidden] { display: none; }
+  .task {
+    position: relative; overflow: hidden;
+    display: grid; grid-template-columns: 18px 1fr auto; align-items: center; gap: 10px;
+    padding: 10px 12px; font-size: .95rem;
+    background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+    animation: taskin .18s ease-out;
+    transition: opacity .6s ease, transform .6s ease;
+  }
+  .task .ticon {
+    width: 14px; height: 14px; border-radius: 50%;
+    border: 2px solid var(--line); border-top-color: var(--accent);
+    animation: spin .8s linear infinite;
+  }
+  .task.wait .ticon { animation: none; opacity: .6; border-top-color: var(--line); }
+  .task.done .ticon, .task.fail .ticon {
+    animation: none; border: 0; border-radius: 0; width: auto; height: auto;
+    font-weight: 700; line-height: 1; text-align: center;
+  }
+  .task.done .ticon { color: var(--ok); }
+  .task.fail .ticon { color: var(--bad); }
+  .task .tlabel { min-width: 0; overflow-wrap: anywhere; }
+  .task.wait .tlabel, .task.fail .tlabel { color: var(--muted); }
+  .task .tmeta { color: var(--muted); font-size: .88rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .task .tbar { position: absolute; left: 0; bottom: 0; height: 2px; width: 0; background: var(--accent); transition: width .15s linear; }
+  .task.out { opacity: 0; transform: translateX(60%); }
+  .task.out { animation: none; }
+  @keyframes taskin { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+  .dl.busy { opacity: .55; pointer-events: none; }
+
+  /* Thông tin liên hệ cuối trang */
+.contact {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+
+  margin-top: 56px;
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+
+  color: var(--muted);
+  font-size: .92rem;
+}
+
+  /* Kết quả */
+  .summary {
+    display: flex; align-items: baseline; justify-content: space-between; gap: 16px;
+    margin-top: 36px; padding-bottom: 12px; border-bottom: 2px solid var(--ink);
+  }
+  .summary h2 { font: 700 1.25rem/1.3 "Bricolage Grotesque", sans-serif; margin: 0; }
+  .summary p { margin: 2px 0 0; color: var(--muted); font-size: .92rem; }
+
+  .row {
+    display: grid; grid-template-columns: 132px 1fr; gap: 18px;
+    padding: 18px 0; border-bottom: 1px solid var(--line);
+  }
+  .thumb {
+    width: 132px; height: 132px; background: var(--surface); border: 1px solid var(--line);
+    border-radius: var(--radius); overflow: hidden; display: grid; place-items: center;
+  }
+  .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; background: #000; }
+  .info { min-width: 0; display: flex; flex-direction: column; justify-content: center; gap: 10px; }
+  .kind { font-weight: 600; }
+  .opts { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+  .dl {
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 9px 14px; border-radius: var(--radius); text-decoration: none;
+    border: 1.5px solid var(--ink); color: var(--ink); font-weight: 600; font-size: .95rem; background: transparent;
+  }
+  .dl:hover { background: var(--ink); color: var(--paper); }
+  .dl small { font-weight: 500; color: inherit; opacity: .7; }
+
+  .hint { color: var(--muted); font-size: .88rem; max-width: 52ch; }
+  .note { margin: 40px 2px 0; color: var(--muted); font-size: .88rem; max-width: 60ch; }
+
+  @media (max-width: 520px) {
+    main { padding-top: 36px; }
+    /* Header gọn hơn trên điện thoại: chữ nhỏ lại một chút, không rớt hàng */
+    .brand { font-size: clamp(1.4rem, 6.4vw, 2rem); gap: 10px; }
+    .brand span { white-space: nowrap; }
+    .brand img { width: clamp(54px, 14.5vw, 74px); }
+    .slot { flex-wrap: wrap; }
+    .slot input { flex-basis: 100%; }
+    .slot button { padding: 14px 20px; flex: 1; }
+    .paste { border-left: 0 !important; border-top: 1px solid var(--line); }
+    .go { border-radius: 0 0 3px 0; }
+    .row { grid-template-columns: 96px 1fr; gap: 14px; }
+    .thumb { width: 96px; height: 96px; }
+    .summary { flex-direction: column; align-items: stretch; }
+  }
+  @media (prefers-reduced-motion: reduce) { .brand span { animation: none; } .spin, .task .ticon { animation-duration: 2.4s; } .task { animation: none; transition: none; } }
+</style>
+</head>
+<body>
+<main>
+  <h1 class="brand"><img src="logo.png" alt="" width="96" height="85"><span>Social Media Saver</span></h1>
+
+  <p class="intro">Download videos from 5 platforms below.<br><i class="bi bi-instagram" aria-hidden="true"></i> <em>Instagram also supports HD photos.</em></p>
+
+  <form id="form" class="slot" autocomplete="off">
+    <input id="url" type="text" inputmode="url" placeholder="Paste a post link here" aria-label="Post link" required>
+    <button type="button" class="paste" id="paste">Paste</button>
+    <button type="submit" class="go" id="go">Get media</button>
+  </form>
+
+  <div class="platforms" aria-label="Supported platforms">
+    <span data-p="x" title="X" role="img" aria-label="X"><i class="bi bi-twitter-x" aria-hidden="true"></i></span>
+    <span data-p="tiktok" title="TikTok" role="img" aria-label="TikTok"><i class="bi bi-tiktok" aria-hidden="true"></i></span>
+    <span data-p="instagram" title="Instagram" role="img" aria-label="Instagram"><i class="bi bi-instagram" aria-hidden="true"></i></span>
+    <span data-p="facebook" title="Facebook" role="img" aria-label="Facebook"><i class="bi bi-facebook" aria-hidden="true"></i></span>
+    <span data-p="reddit" title="Reddit" role="img" aria-label="Reddit"><i class="bi bi-reddit" aria-hidden="true"></i></span>
+  </div>
+
+  <ul id="tasks" class="tasks" aria-label="Tasks in progress" aria-live="polite" hidden></ul>
+  <div id="status" class="status" role="status" aria-live="polite"></div>
+  <section id="out"></section>
+
+  <footer class="contact">
+  <span>Author: Dead Lai (赖成达)</span>
+  <div>
+    <span>Contact:</span>
+    <a href="mailto:xichngoccuong@gmail.com">
+      <i class="bi bi-envelope" aria-hidden="true"></i>
+      <span>xichngoccuong@gmail.com</span>
+    </a>
+  </div>
+</footer>
+
+</main>
+
+<script>
+(() => {
+  const $ = (s) => document.querySelector(s);
+  const form = $('#form'), input = $('#url'), go = $('#go'), out = $('#out'), statusEl = $('#status');
+  const NAMES = { x: 'X', tiktok: 'TikTok', instagram: 'Instagram', facebook: 'Facebook', reddit: 'Reddit' };
+  const KIND = { photo: 'Photo', video: 'Video', audio: 'Audio' };
+
+  function detect(v) {
+    const m = v.match(/https?:\/\/([^\/\s?#]+)/i);
+    if (!m) return null;
+    const h = m[1].toLowerCase();
+    if (/(^|\.)(x|twitter)\.com$/.test(h)) return 'x';
+    if (/(^|\.)tiktok\.com$/.test(h)) return 'tiktok';
+    if (/(^|\.)(instagram\.com|instagr\.am)$/.test(h)) return 'instagram';
+    if (/(^|\.)(facebook\.com|fb\.com|fb\.watch)$/.test(h)) return 'facebook';
+    if (/(^|\.)(reddit\.com|redd\.it)$/.test(h)) return 'reddit';
+    return null;
+  }
+
+  function markPlatform() {
+    const p = detect(input.value);
+    document.querySelectorAll('.platforms span').forEach((s) => s.classList.toggle('on', s.dataset.p === p));
+  }
+  input.addEventListener('input', markPlatform);
+
+  // Nút Paste: đọc clipboard, điền vào ô rồi chạy Get media ngay
+  $('#paste').addEventListener('click', async () => {
+    let text;
+    try {
+      text = (await navigator.clipboard.readText()).trim();
+    } catch {
+      input.focus();
+      setStatus('Your browser blocked clipboard access. Press Ctrl+V (or long-press and choose Paste), then click Get media.', true);
+      return;
+    }
+    input.value = text;
+    markPlatform();
+    input.focus();
+    if (!text) {
+      setStatus('Your clipboard is empty. Copy the link of a post first.', true);
+      return;
+    }
+    if (go.disabled) return; // đang lấy media thì không chạy chồng
+    if (form.requestSubmit) form.requestSubmit();
+    else form.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
+  });
+
+  function setStatus(text, isError, spinning) {
+    statusEl.className = 'status' + (isError ? ' error' : '');
+    statusEl.textContent = '';
+    if (spinning) {
+      const s = document.createElement('span');
+      s.className = 'spin';
+      statusEl.appendChild(s);
+    }
+    if (text) statusEl.appendChild(document.createTextNode(text));
+  }
+
+  const fileUrl = (id, dl) => `/api/file/${id}${dl ? '?dl=1' : ''}`;
+
+  function el(tag, cls, text) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    return e;
+  }
+
+  function renderRow(m, index) {
+    const row = el('div', 'row');
+    const best = m.options[m.options.length - 1]; // danh sách xếp từ thấp đến cao
+
+    // chỉ hiện ảnh bìa: tải thẳng từ CDN, bị chặn thì mới qua server
+    const thumb = el('div', 'thumb');
+    if (m.thumbId) {
+      const img = new Image();
+      img.loading = 'lazy';
+      img.referrerPolicy = 'no-referrer';
+      img.alt = KIND[m.type] + ' ' + (index + 1);
+      img.onerror = () => {
+        img.onerror = () => img.remove();
+        img.src = '/api/thumb/' + m.thumbId;
+      };
+      img.src = m.thumb;
+      thumb.appendChild(img);
+    }
+
+    const info = el('div', 'info');
+    info.appendChild(el('div', 'kind', `${KIND[m.type] || 'File'} ${index + 1}`));
+    const opts = el('div', 'opts');
+    m.options.forEach((o) => {
+      const a = el('a', 'dl');
+      a.href = fileUrl(o.id, true); // vẫn giữ href để chuột phải / mở tab mới hoạt động
+      a.download = o.filename;
+      a.addEventListener('click', (ev) => {
+        if (ev.button !== 0 || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey) return;
+        // không cần ghép: để trình duyệt tự tải theo link
+        if (!o.merged) return;
+        ev.preventDefault();
+        downloadOne(o, a);
+      });
+      a.appendChild(document.createTextNode('Download ' + o.label));
+      a.appendChild(el('small', null, '.' + o.ext));
+      opts.appendChild(a);
+    });
+    info.appendChild(opts);
+
+    row.append(thumb, info);
+    return row;
+  }
+
+  function render(data) {
+    out.textContent = '';
+    const counts = { photo: 0, video: 0, audio: 0 };
+    data.media.forEach((m) => counts[m.type]++);
+    const parts = [];
+    if (counts.photo) parts.push(counts.photo + (counts.photo > 1 ? ' photos' : ' photo'));
+    if (counts.video) parts.push(counts.video + (counts.video > 1 ? ' videos' : ' video'));
+    if (counts.audio) parts.push('background music');
+
+    const head = el('div', 'summary');
+    const left = el('div');
+    left.appendChild(el('h2', null, 'Found ' + parts.join(', ')));
+    const who = [NAMES[data.platform], data.author && '@' + data.author.replace(/^@/, '')].filter(Boolean).join(' · ');
+    left.appendChild(el('p', null, who));
+    head.appendChild(left);
+
+    out.appendChild(head);
+    data.media.forEach((m, i) => out.appendChild(renderRow(m, i)));
+  }
+
+  /* ---------------- Khung tác vụ đang xử lý ---------------- */
+  const tasksEl = $('#tasks');
+  const tasks = new Map(); // key -> { li, icon, lab, meta, bar }
+  let taskSeq = 0;
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  function fmtSize(n) {
+    if (n >= 1048576) return (n / 1048576).toFixed(1) + ' MB';
+    if (n >= 1024) return Math.round(n / 1024) + ' KB';
+    return n + ' B';
+  }
+
+  function addTask(label, state = 'run', meta = '') {
+    const key = ++taskSeq;
+    const li = el('li', 'task ' + state);
+    const icon = el('span', 'ticon');
+    icon.setAttribute('aria-hidden', 'true');
+    const lab = el('span', 'tlabel', label);
+    const metaEl = el('span', 'tmeta', meta);
+    const bar = el('i', 'tbar');
+    li.append(icon, lab, metaEl, bar);
+    tasksEl.appendChild(li);
+    tasksEl.hidden = false;
+    tasks.set(key, { li, icon, lab, meta: metaEl, bar });
+    return key;
+  }
+
+  function setTask(key, { state, label, meta, pct } = {}) {
+    const t = tasks.get(key);
+    if (!t) return;
+    if (label != null) t.lab.textContent = label;
+    if (meta != null) t.meta.textContent = meta;
+    if (pct != null) t.bar.style.width = Math.max(0, Math.min(100, pct)) + '%';
+    if (state) {
+      t.li.className = 'task ' + state;
+      t.icon.textContent = state === 'done' ? '✓' : state === 'fail' ? '✕' : '';
+      // mục nào xong thì tự trượt sang bên rồi ẩn
+      if (state === 'done') removeTask(key, 1200);
+      else if (state === 'fail') removeTask(key, 3500);
+    }
+  }
+
+  // Ẩn một tác vụ sau `after` ms; khi không còn tác vụ nào thì ẩn luôn cả khung
+  function removeTask(key, after = 0) {
+    setTimeout(() => {
+      const t = tasks.get(key);
+      if (!t || t.li.classList.contains('out')) return;
+      t.li.classList.add('out');
+      setTimeout(() => {
+        t.li.remove();
+        tasks.delete(key);
+        if (!tasks.size) tasksEl.hidden = true;
+      }, 620);
+    }, after);
+  }
+
+  function removeAllTasks(after = 0) {
+    for (const key of [...tasks.keys()]) removeTask(key, after);
+  }
+
+  /* ---------------- Tải file: trang chỉ lo phần ghép, trình duyệt lo phần tải ---------------- */
+  function browserDownload(o) {
+    const a = document.createElement('a');
+    a.href = fileUrl(o.id, true);
+    a.download = o.filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+
+  // Chờ server ghép xong hình + tiếng, hiện phần trăm
+  async function waitForMerge(o, key) {
+    setTask(key, { state: 'run', label: 'Merging video and audio — ' + o.filename, meta: '0%', pct: 0 });
+    for (;;) {
+      const res = await fetch('/api/prepare/' + o.id);
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(d.error || 'Download failed (HTTP ' + res.status + ').');
+      if (d.ready) return;
+      setTask(key, { meta: d.queued ? 'Queued' : d.pct + '%', pct: d.pct });
+      await wait(700);
+    }
+  }
+
+  async function downloadFile(o, key) {
+    if (o.merged) await waitForMerge(o, key);
+    browserDownload(o);
+    setTask(key, { state: 'done', label: o.filename, meta: '', pct: 100 });
+  }
+
+  async function downloadOne(o, link) {
+    if (link.classList.contains('busy')) return;
+    link.classList.add('busy');
+    setStatus('');
+    const key = addTask('Preparing — ' + o.filename);
+    try {
+      await downloadFile(o, key);
+    } catch (err) {
+      setTask(key, { state: 'fail', label: 'Failed — ' + o.filename, meta: '' });
+      setStatus(err.message || 'Download failed.', true);
+    } finally {
+      link.classList.remove('busy');
+    }
+  }
+
+  /* ---------------- Lấy media: hiện từng bước server đang làm ---------------- */
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const value = input.value.trim();
+    if (!value) return;
+    out.textContent = '';
+    setStatus('');
+    removeAllTasks(0);
+    go.disabled = true;
+
+    const stepTask = new Map(); // id bước của server -> key tác vụ trên trang
+    try {
+      const res = await fetch('/api/resolve?stream=1', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: value }),
+      });
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        throw new Error(d.error || 'Something went wrong. Please try again.');
+      }
+      if (!res.body) throw new Error('Your browser does not support streaming responses.');
+
+      let data = null;
+      let failure = null;
+      const handle = (ev) => {
+        if (ev.t === 'start') stepTask.set(ev.id, addTask(ev.text));
+        else if (ev.t === 'progress') setTask(stepTask.get(ev.id), { meta: `${ev.done}/${ev.total} videos · ${ev.pct}%`, pct: ev.pct });
+        else if (ev.t === 'end') setTask(stepTask.get(ev.id), { state: ev.ok ? 'done' : 'fail' });
+        else if (ev.t === 'result') data = ev.data;
+        else if (ev.t === 'error') failure = ev.error;
+      };
+
+      const reader = res.body.getReader();
+      const dec = new TextDecoder();
+      let buf = '';
+      for (;;) {
+        const { value: chunk, done } = await reader.read();
+        if (done) break;
+        buf += dec.decode(chunk, { stream: true });
+        let nl;
+        while ((nl = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, nl).trim();
+          buf = buf.slice(nl + 1);
+          if (!line) continue;
+          try {
+            handle(JSON.parse(line));
+          } catch {}
+        }
+      }
+      if (failure) throw new Error(failure);
+      if (!data) throw new Error('Connection lost while fetching media. Please try again.');
+      render(data);
+      // đã hiện nút tải → xóa link (trừ khi user vừa dán link khác trong lúc chờ)
+      if (input.value.trim() === value) {
+        input.value = '';
+        markPlatform();
+      }
+    } catch (err) {
+      setStatus(err.message || 'Could not connect to the server.', true);
+    } finally {
+      go.disabled = false;
+      removeAllTasks(800); // xong (hoặc lỗi) thì ẩn các tác vụ
+    }
+  });
+})();
+</script>
+</body>
+</html>

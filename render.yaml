@@ -1,0 +1,28 @@
+services:
+  - type: web
+    name: media-saver
+    runtime: node
+    plan: free
+    buildCommand: >-
+      npm ci &&
+      mkdir -p bin &&
+      curl --fail --location --retry 3 --retry-delay 2
+      https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux
+      --output bin/yt-dlp &&
+      chmod 755 bin/yt-dlp &&
+      bin/yt-dlp --version &&
+      ( curl --fail --location --retry 3 --retry-delay 2
+      https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz
+      --output /tmp/ffmpeg.tar.xz &&
+      tar -xJf /tmp/ffmpeg.tar.xz --strip-components=2
+      -C bin --wildcards '*/bin/ffmpeg' &&
+      chmod 755 bin/ffmpeg &&
+      bin/ffmpeg -version | head -n 1
+      || echo 'WARNING: ffmpeg install failed, continuing without it' )
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: "20"
+      - key: COOKIES_B64
+        sync: false
