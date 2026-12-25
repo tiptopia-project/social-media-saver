@@ -10,13 +10,74 @@ const crypto = require('crypto');
 const dns = require('dns').promises;
 const net = require('net');
 const { Readable } = require('stream');
+const { AsyncLocalStorage } = require('async_hooks');
 
 const PORT = process.env.PORT || 3457;
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 const LINK_TTL = 60 * 60 * 1000;
 
-class UserError extends Error {}
+// `final` means the post was read successfully and simply has nothing to download,
+// so trying the remaining providers would only waste time.
+class UserError extends Error {
+  constructor(message, { final = false } = {}) {
+    super(message);
+    this.final = final;
+  }
+}
+
+// Abort signal of the /api/resolve request being served, visible to every provider it calls.
+const requestSignal = new AsyncLocalStorage();
+
+function deadline(ms) {
+  const own = AbortSignal.timeout(ms);
+  const req = requestSignal.getStore();
+  return req ? AbortSignal.any([req, own]) : own;
+}
+
+// The yt-dlp binary starts a child of its own, so kill the whole process group.
+const OWN_GROUP = process.platform !== 'win32';
+function killTree(child) {
+  try {
+    if (OWN_GROUP && child.pid) process.kill(-child.pid, 'SIGKILL');
+    else child.kill('SIGKILL');
+  } catch {}
+}
+
+// Like execFile, but stops on timeout or when the request is abandoned.
+function run(cmd, args, { timeout, maxBuffer = 1024 * 1024 }) {
+  const signal = deadline(timeout);
+  return new Promise((resolve) => {
+    if (signal.aborted) return resolve({ err: new Error('aborted'), stdout: '', stderr: '' });
+    const child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'], detached: OWN_GROUP });
+    const out = [];
+    const errOut = [];
+    let size = 0;
+    let failure = null;
+    const stop = (reason) => {
+      failure = failure || new Error(reason);
+      killTree(child);
+    };
+    const onAbort = () => stop('aborted or timed out');
+    const collect = (list) => (d) => {
+      size += d.length;
+      if (size > maxBuffer) stop('output too large');
+      else list.push(d);
+    };
+    child.stdout.on('data', collect(out));
+    child.stderr.on('data', collect(errOut));
+    signal.addEventListener('abort', onAbort, { once: true });
+    child.on('error', (e) => { failure = e; });
+    child.on('close', (code) => {
+      signal.removeEventListener('abort', onAbort);
+      resolve({
+        err: failure || (code === 0 ? null : new Error('exit code ' + code)),
+        stdout: Buffer.concat(out).toString('utf8'),
+        stderr: Buffer.concat(errOut).toString('utf8'),
+      });
+    });
+  });
+}
 
 const localBin = ['yt-dlp', 'yt-dlp.exe']
   .map((n) => path.join(__dirname, 'bin', n))
@@ -172,28 +233,6 @@ function onePerResolution(list) {
     });
 }
 
-async function probeBytes(url, headers) {
-  try {
-    await assertPublicHost(url);
-    const ac = new AbortController();
-    const timer = setTimeout(() => ac.abort(), 8000);
-    try {
-      const r = await fetch(url, {
-        headers: { 'User-Agent': UA, 'Accept-Encoding': 'identity', ...pickHeaders(headers), Range: 'bytes=0-0' },
-        signal: ac.signal,
-      });
-      if (!r.ok) return 0;
-      const total = r.status === 206 ? String(r.headers.get('content-range') || '').split('/')[1] : r.headers.get('content-length');
-      return Number(total) || 0;
-    } finally {
-      clearTimeout(timer);
-      ac.abort();
-    }
-  } catch {
-    return 0;
-  }
-}
-
 async function probeDimensions(url, headers) {
   if (!ffmpegOk) return null;
   try {
@@ -201,41 +240,35 @@ async function probeDimensions(url, headers) {
   } catch {
     return null;
   }
-  return new Promise((resolve) => {
-    execFile(FFMPEG, ['-hide_banner', '-headers', ffHeaders(pickHeaders(headers)), '-i', url], { timeout: 10000 }, (_e, _o, stderr) => {
-      const text = String(stderr || '');
-      const m = text.match(/Video:[^\n]*?\b(\d{2,5})x(\d{2,5})\b/);
-      if (!m) return resolve(null);
-      const rotated = /rotation of -?(90|270)(\.0+)? degrees/.test(text);
-      const [w, h] = [Number(m[1]), Number(m[2])];
-      const hasAudio = /Stream #[^\n]*Audio:/.test(text);
-      resolve({ ...(rotated ? { width: h, height: w } : { width: w, height: h }), hasAudio });
-    });
-  });
+  const { stderr } = await run(FFMPEG, ['-hide_banner', '-headers', ffHeaders(pickHeaders(headers)), '-i', url], { timeout: 10000 });
+  const text = String(stderr || '');
+  const m = text.match(/Video:[^\n]*?\b(\d{2,5})x(\d{2,5})\b/);
+  if (!m) return null;
+  const rotated = /rotation of -?(90|270)(\.0+)? degrees/.test(text);
+  const [w, h] = [Number(m[1]), Number(m[2])];
+  const hasAudio = /Stream #[^\n]*Audio:/.test(text);
+  return { ...(rotated ? { width: h, height: w } : { width: w, height: h }), hasAudio };
 }
 
+// Run ffmpeg only when the provider left the size out, or for Instagram files
+// (the ones with fallbackAudio), which may claim to have sound and have none.
+const needsSize = (o) => !o.ytdlp && (!o.width || !o.height);
+const needsProbe = (o) => ffmpegOk && (needsSize(o) || (!o.ytdlp && !!o.fallbackAudio));
+
 async function measure(o) {
-  let { width, height, size: bytes } = o;
-  if (!o.ytdlp) {
-    const url = o.merge ? o.merge.video : o.url;
-    const headers = o.merge ? o.merge.vh : o.headers;
-    const [dim, video, audio] = await Promise.all([
-      probeDimensions(url, headers),
-      probeBytes(url, headers),
-      o.merge ? probeBytes(o.merge.audio, o.merge.ah) : 0,
-    ]);
+  let { width, height } = o;
+  const bytes = o.size;
+  if (needsProbe(o)) {
+    const dim = await probeDimensions(o.merge ? o.merge.video : o.url, o.merge ? o.merge.vh : o.headers);
     if (dim) ({ width, height } = dim);
-    let extraAudio = audio;
     if (dim && !dim.hasAudio && !o.merge && !o.silent) {
       if (o.fallbackAudio) {
         const a = o.fallbackAudio;
-        extraAudio = await probeBytes(a.url, a.headers);
         o = { ...o, merge: { video: o.url, audio: a.url, vh: o.headers, ah: a.headers, aacCopy: false } };
       } else {
         o = { ...o, note: 'no audio' };
       }
     }
-    if (video && (!o.merge || extraAudio)) bytes = video + extraAudio;
   }
 
   const dims = width && height ? `${width}×${height}` : '';
@@ -261,24 +294,37 @@ function pickOptions(options) {
   return largest === ready ? [ready] : [ready, largest];
 }
 
-async function describeVideos(result, onProgress) {
+async function describeVideos(result, begin) {
   const videos = result.media.filter((m) => m.type === 'video');
   for (const m of videos) m.options = pickOptions(m.options);
-  const allOptions = videos.reduce((n, m) => n + m.options.length, 0);
+
+  // The user only sees a task when ffmpeg is really going to run.
+  const probed = videos.flatMap((m) => m.options.filter(needsProbe));
+  let task = null;
+  if (begin && probed.length) {
+    const what = [probed.some(needsSize) && 'width and height', probed.some((o) => o.fallbackAudio) && 'audio']
+      .filter(Boolean)
+      .join(', ');
+    task = begin('Checking video ' + what);
+  }
+  const slow = videos.filter((m) => m.options.some(needsProbe)).length;
   let doneVideos = 0;
   let doneOptions = 0;
   const report = () => {
-    if (onProgress && videos.length > 1) {
-      onProgress({ done: doneVideos, total: videos.length, pct: Math.floor((doneOptions / (allOptions || 1)) * 100) });
+    if (task && slow > 1) {
+      task.progress({ done: doneVideos, total: slow, pct: Math.floor((doneOptions / probed.length) * 100) });
     }
   };
   report();
   for (const m of videos) {
+    const wasSlow = m.options.some(needsProbe);
     const measured = [];
     for (let i = 0; i < m.options.length; i += 4) {
+      requestSignal.getStore()?.throwIfAborted();
       measured.push(...(await Promise.all(m.options.slice(i, i + 4).map(async (o) => {
+        const slowOne = needsProbe(o);
         const r = await measure(o);
-        doneOptions++;
+        if (slowOne) doneOptions++;
         report();
         return r;
       }))));
@@ -288,9 +334,10 @@ async function describeVideos(result, onProgress) {
       .sort((a, b) => b.area - a.area || hasLogo(a) - hasLogo(b) || isH265(a) - isH265(b) || !!a.merge - !!b.merge || b.bytes - a.bytes)
       .filter((o) => !o.key || (!seen.has(o.key) && seen.add(o.key)))
       .reverse();
-    doneVideos++;
+    if (wasSlow) doneVideos++;
     report();
   }
+  if (task) task(true);
   return result;
 }
 
@@ -299,11 +346,19 @@ setInterval(() => {
   const now = Date.now();
   for (const [id, v] of store) {
     if (v.exp < now) {
-      if (v.mergedPath) fs.unlink(v.mergedPath, () => {});
       store.delete(id);
     }
   }
 }, 5 * 60 * 1000).unref();
+
+// URL the browser may try to fetch straight from the CDN, so the bytes skip this server.
+// Merged files need ffmpeg, yt-dlp links (TikTok) are tied to the server's session,
+// and a required Referer cannot be set by a web page: those always go through /api/file.
+function directUrl(o) {
+  if (o.merge || o.ytdlp || !/^https:\/\//i.test(o.url || '')) return null;
+  if (Object.keys(o.headers || {}).some((k) => k.toLowerCase() === 'referer')) return null;
+  return o.url;
+}
 
 function finalize(platform, result) {
   const author = result.author || '';
@@ -337,7 +392,7 @@ function finalize(platform, result) {
         }
       }
       store.set(id, entry);
-      return { id, label: o.label, ext, filename, merged: !!o.merge };
+      return { id, label: o.label, ext, filename, merged: !!o.merge, direct: directUrl(o) };
     });
     return { type: m.type, options, thumb: m.thumb || null, thumbId };
   });
@@ -395,7 +450,7 @@ async function viaFx(url) {
   if (!m) throw new UserError('X links must look like .../status/<number>.');
   const r = await fetch('https://api.fxtwitter.com/status/' + m[1], {
     headers: { 'User-Agent': UA },
-    signal: AbortSignal.timeout(20000),
+    signal: deadline(20000),
   });
   const j = await r.json().catch(() => null);
   if (!j || !j.tweet) throw new Error((j && j.message) || 'FxTwitter returned no data');
@@ -426,7 +481,7 @@ async function viaFx(url) {
     })
     .filter(Boolean);
 
-  if (!media.length) throw new UserError('This post has no photos or videos.');
+  if (!media.length) throw new UserError('This post has no photos or videos.', { final: true });
   const a = t.author || {};
   return { author: a.screen_name || a.name || '', title: t.text || '', media };
 }
@@ -436,7 +491,7 @@ async function viaVx(url) {
   if (!m) throw new UserError('X links must look like .../status/<number>.');
   const r = await fetch('https://api.vxtwitter.com/Twitter/status/' + m[1], {
     headers: { 'User-Agent': UA },
-    signal: AbortSignal.timeout(20000),
+    signal: deadline(20000),
   });
   const j = await r.json().catch(() => null);
   if (!j || !Array.isArray(j.media_extended)) throw new Error('VxTwitter returned no data (HTTP ' + r.status + ')');
@@ -457,7 +512,10 @@ async function viaVx(url) {
       }),
     }));
 
-  if (!media.length) throw new Error('VxTwitter found no video');
+  if (!media.length) {
+    if (all.length && all.every((it) => it.type === 'image')) throw new UserError(NO_PHOTO, { final: true });
+    throw new Error('VxTwitter found no video');
+  }
   return { author: j.user_screen_name || j.user_name || '', title: j.text || '', media };
 }
 
@@ -467,20 +525,17 @@ function runYtdlp(url, platform) {
     args.push('--cookies', COOKIE_FILE);
   }
   args.push('--', url);
-  return new Promise((resolve, reject) => {
-    execFile(YTDLP, args, { maxBuffer: 64 * 1024 * 1024, timeout: 90000 }, (err, stdout, stderr) => {
-      if (err) {
-        if (err.code === 'ENOENT') return reject(Object.assign(new Error('yt-dlp is not installed'), { missing: true }));
-        const line =
-          String(stderr || '').split('\n').filter((l) => /ERROR/.test(l)).pop() || err.message || 'yt-dlp error';
-        return reject(new Error(line.replace(/^ERROR:\s*/, '').slice(0, 300)));
-      }
-      try {
-        resolve(JSON.parse(stdout));
-      } catch {
-        reject(new Error('Could not read data from yt-dlp.'));
-      }
-    });
+  return run(YTDLP, args, { maxBuffer: 64 * 1024 * 1024, timeout: 90000 }).then(({ err, stdout, stderr }) => {
+    if (err) {
+      if (err.code === 'ENOENT') throw Object.assign(new Error('yt-dlp is not installed'), { missing: true });
+      const line = stderr.split('\n').filter((l) => /ERROR/.test(l)).pop() || err.message || 'yt-dlp error';
+      throw new Error(line.replace(/^ERROR:\s*/, '').slice(0, 300));
+    }
+    try {
+      return JSON.parse(stdout);
+    } catch {
+      throw new Error('Could not read data from yt-dlp.');
+    }
   });
 }
 
@@ -614,7 +669,7 @@ function mapTiktok(info, url) {
 }
 
 async function viaTiktok(url) {
-  const photoError = () => new UserError(NO_PHOTO);
+  const photoError = () => new UserError(NO_PHOTO, { final: true });
   if (/\/photo\/\d+/.test(url)) throw photoError();
   try {
     return mapTiktok(await runYtdlp(url, 'tiktok'), url);
@@ -739,7 +794,7 @@ async function igItemFromPage(shortcode, cookie) {
       Cookie: cookie,
     },
     redirect: 'follow',
-    signal: AbortSignal.timeout(25000),
+    signal: deadline(25000),
   });
   const html = await r.text();
   if (/\/accounts\/login/.test(r.url)) throw new Error('redirected to the login page (cookies expired?)');
@@ -802,7 +857,7 @@ async function viaIgApi(url) {
     try {
       const r = await fetch(at.url, {
         headers: { Accept: '*/*', 'Accept-Language': 'en-US,en;q=0.9', ...at.headers, Cookie: cookie },
-        signal: AbortSignal.timeout(20000),
+        signal: deadline(20000),
       });
       const text = await r.text();
       let parsed = null;
@@ -843,7 +898,7 @@ async function viaIgEmbed(url) {
   if (!m) throw new Error('Instagram link has no post code');
   const r = await fetch(`https://www.instagram.com/p/${m[1]}/embed/captioned/`, {
     headers: { 'User-Agent': UA, 'Accept-Language': 'en-US,en;q=0.9' },
-    signal: AbortSignal.timeout(20000),
+    signal: deadline(20000),
   });
   const html = await r.text();
   const clean = (u) =>
@@ -969,7 +1024,7 @@ async function viaFbPage(url) {
       Cookie: cookie,
     },
     redirect: 'follow',
-    signal: AbortSignal.timeout(25000),
+    signal: deadline(25000),
   });
   const html = await r.text();
   if (/\/login(\.php|\/)|\/index\.php\?(?:.*&)?next=/.test(r.url)) {
@@ -1027,7 +1082,7 @@ async function viaOg(url) {
       'Accept-Language': 'en-US,en;q=0.9',
     },
     redirect: 'follow',
-    signal: AbortSignal.timeout(20000),
+    signal: deadline(20000),
   });
   const html = await r.text();
   const meta = (prop) => {
@@ -1058,7 +1113,7 @@ async function redditPostId(url) {
     const m = u.pathname.match(/\/(?:comments|gallery)\/([a-z0-9]+)/i) ||
       (u.hostname === 'redd.it' && u.pathname.match(/^\/([a-z0-9]+)/i));
     if (m) return m[1];
-    const r = await fetch(u, { headers: redditHeaders(), redirect: 'manual', signal: AbortSignal.timeout(15000) });
+    const r = await fetch(u, { headers: redditHeaders(), redirect: 'manual', signal: deadline(15000) });
     const next = r.headers.get('location');
     if (!next) break;
     u = new URL(next, u);
@@ -1070,14 +1125,14 @@ async function redditPostId(url) {
 async function redditVideo(v) {
   let dash = [];
   try {
-    const r = await fetch(decodeHtml(v.dash_url), { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(15000) });
+    const r = await fetch(decodeHtml(v.dash_url), { headers: { 'User-Agent': UA }, signal: deadline(15000) });
     if (r.ok) dash = parseDash(await r.text()).map((f) => ({ ...f, url: new URL(f.url, decodeHtml(v.dash_url)).toString() }));
   } catch {}
   const audio = ffmpegOk ? dash.filter((f) => f.audio).sort((a, b) => b.tbr - a.tbr)[0] : null;
   let list = onePerResolution(dash.filter((f) => !f.audio));
   if (!list.length) list = [{ url: decodeHtml(v.fallback_url), width: v.width, height: v.height }];
   return list.map((f) => {
-    const info = { label: 'Video', note: v.is_gif ? 'GIF' : '', width: f.width, height: f.height, ext: 'mp4', silent: !!v.is_gif };
+    const info = { label: 'Video', note: v.is_gif ? 'GIF' : !audio && dash.length ? 'no audio' : '', width: f.width, height: f.height, ext: 'mp4', silent: !!v.is_gif };
     return audio
       ? { ...info, merge: { video: f.url, audio: audio.url, aacCopy: true } }
       : { ...info, url: f.url };
@@ -1094,7 +1149,7 @@ function gifOptions(gif, mp4, width, height) {
 async function redgifsOptions(id) {
   const get = async (p, token) => {
     const headers = { 'User-Agent': UA, ...(token ? { Authorization: 'Bearer ' + token } : {}) };
-    const r = await fetch('https://api.redgifs.com/v2/' + p, { headers, signal: AbortSignal.timeout(15000) });
+    const r = await fetch('https://api.redgifs.com/v2/' + p, { headers, signal: deadline(15000) });
     if (!r.ok) throw new Error('RedGifs HTTP ' + r.status);
     return r.json();
   };
@@ -1117,7 +1172,7 @@ async function viaReddit(url) {
   const id = await redditPostId(url);
   const r = await fetch(`https://www.reddit.com/comments/${id}/.json?raw_json=1&limit=1`, {
     headers: redditHeaders(),
-    signal: AbortSignal.timeout(20000),
+    signal: deadline(20000),
   });
   const j = await r.json().catch(() => null);
   post = j && j[0] && j[0].data && j[0].data.children[0] && j[0].data.children[0].data;
@@ -1125,6 +1180,7 @@ async function viaReddit(url) {
   if (post.crosspost_parent_list && post.crosspost_parent_list[0]) post = post.crosspost_parent_list[0];
 
   const media = [];
+  let redgifsFailed = false;
   const add = (options) => options.length && media.push({ type: 'video', options });
   const rv = (post.secure_media && post.secure_media.reddit_video) || (post.media && post.media.reddit_video);
   const link = String(post.url_overridden_by_dest || post.url || '');
@@ -1143,6 +1199,7 @@ async function viaReddit(url) {
     try {
       add(await redgifsOptions(redgifs[1]));
     } catch (e) {
+      redgifsFailed = true;
       console.warn('[reddit] ' + e.message);
     }
   } else if (/^https:\/\/i\.imgur\.com\/\w+\.gifv?$/i.test(link)) {
@@ -1153,7 +1210,7 @@ async function viaReddit(url) {
   }
   if (!media.length && post.preview && post.preview.reddit_video_preview) add(await redditVideo(post.preview.reddit_video_preview));
 
-  if (!media.length) throw new UserError('No video or GIF found in this Reddit post.');
+  if (!media.length) throw new UserError('No video or GIF found in this Reddit post.', { final: !redgifsFailed });
   const small = img && ((img.resolutions || []).find((r) => r.width >= 320) || img.source);
   const thumb = small ? decodeHtml(small.url) : /^https:/.test(post.thumbnail || '') ? post.thumbnail : null;
   for (const m of media) m.thumb = m.thumb || thumb;
@@ -1280,25 +1337,24 @@ async function resolveUrl(raw, emit = () => {}) {
   let missingYtdlp = false;
   const endStep = begin('Reading the post');
   for (const [label, provider] of PROVIDERS[platform]) {
+    requestSignal.getStore()?.throwIfAborted();
     try {
       const r = await provider(u.toString());
       if (platform !== 'instagram' && r && r.media && r.media.length) {
         r.media = r.media.filter((m) => m.type !== 'photo');
-        if (!r.media.length) throw new UserError(NO_PHOTO);
+        if (!r.media.length) throw new UserError(NO_PHOTO, { final: true });
       }
       if (r && r.media && r.media.length) {
         endStep(true);
-        if (r.media.some((m) => m.type === 'video')) {
-          const endMeasure = begin('Checking video sizes, please wait');
-          await describeVideos(r, endMeasure.progress);
-          endMeasure(true);
-        }
+        if (r.media.some((m) => m.type === 'video')) await describeVideos(r, begin);
         return finalize(platform, r);
       }
     } catch (e) {
+      requestSignal.getStore()?.throwIfAborted();
       console.warn(`[${platform}] ${label}: ${e.message}`);
       if (e instanceof UserError) lastUserError = e;
       if (e.missing) missingYtdlp = true;
+      if (e.final) break;
     }
   }
   endStep(false);
@@ -1338,6 +1394,40 @@ app.get('/api/health', (req, res) => {
   res.json({ ok: true, media: !!ytdlpVersion, merge: ffmpegOk, cookies: !!COOKIE_FILE });
 });
 
+const MAX_RESOLVES = Number(process.env.MAX_RESOLVES) || 2;
+const MAX_QUEUE = 20;
+let activeResolves = 0;
+const resolveQueue = [];
+
+// Waits for a free slot and returns the function that frees it.
+function takeSlot(signal, onQueued) {
+  const release = () => {
+    const next = resolveQueue.shift();
+    if (next) next();
+    else activeResolves--;
+  };
+  if (activeResolves < MAX_RESOLVES) {
+    activeResolves++;
+    return Promise.resolve(release);
+  }
+  if (resolveQueue.length >= MAX_QUEUE) {
+    return Promise.reject(new UserError('The server is busy, please try again in a minute.'));
+  }
+  onQueued();
+  return new Promise((resolve, reject) => {
+    const start = () => {
+      signal.removeEventListener('abort', leave);
+      resolve(release);
+    };
+    const leave = () => {
+      resolveQueue.splice(resolveQueue.indexOf(start), 1);
+      reject(signal.reason);
+    };
+    signal.addEventListener('abort', leave, { once: true });
+    resolveQueue.push(start);
+  });
+}
+
 app.post('/api/resolve', rateLimit, async (req, res) => {
   const stream = req.query.stream === '1';
   const send = (o) => {
@@ -1350,8 +1440,20 @@ app.post('/api/resolve', rateLimit, async (req, res) => {
     res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders();
   }
+  const ac = new AbortController();
+  res.on('close', () => {
+    if (!res.writableEnded) ac.abort();
+  });
+  let release = null;
   try {
-    const data = await resolveUrl(req.body && req.body.url, stream ? send : undefined);
+    let queued = false;
+    release = await takeSlot(ac.signal, () => {
+      queued = true;
+      if (stream) send({ t: 'start', id: 0, text: 'Waiting in queue' });
+    });
+    if (queued && stream) send({ t: 'end', id: 0, ok: true });
+    ac.signal.throwIfAborted();
+    const data = await requestSignal.run(ac.signal, () => resolveUrl(req.body && req.body.url, stream ? send : undefined));
     if (stream) {
       send({ t: 'result', data });
       res.end();
@@ -1359,6 +1461,7 @@ app.post('/api/resolve', rateLimit, async (req, res) => {
       res.json(data);
     }
   } catch (e) {
+    if (ac.signal.aborted) return console.log('[resolve] client left, work cancelled');
     const status = e instanceof UserError ? 422 : 500;
     if (status === 500) console.warn('[resolve] ' + e.message);
     const error = status === 422 ? e.message : 'Something went wrong. Please try again.';
@@ -1368,6 +1471,8 @@ app.post('/api/resolve', rateLimit, async (req, res) => {
     } else {
       res.status(status).json({ error });
     }
+  } finally {
+    if (release) release();
   }
 });
 
@@ -1376,7 +1481,7 @@ app.get('/api/thumb/:id', async (req, res) => {
   if (!it || !it.thumbUrl || it.exp < Date.now()) return res.sendStatus(404);
   try {
     await assertPublicHost(it.thumbUrl);
-    const up = await fetch(it.thumbUrl, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(10000) });
+    const up = await fetch(it.thumbUrl, { headers: { 'User-Agent': UA }, signal: deadline(10000) });
     const type = up.headers.get('content-type') || '';
     if (!up.ok || !type.startsWith('image/') || Number(up.headers.get('content-length')) > 2e6) return res.sendStatus(502);
     res.setHeader('Content-Type', type);
@@ -1395,7 +1500,7 @@ function ffHeaders(h) {
   return Object.entries(all).map(([k, v]) => `${k}: ${v}\r\n`).join('');
 }
 
-function runFfmpeg(m, out, onProgress) {
+function runFfmpeg(m, out, onProgress, signal) {
   const args = [
     '-y', '-hide_banner', '-nostats', '-progress', 'pipe:1',
     '-headers', ffHeaders(m.vh), '-i', m.video,
@@ -1408,6 +1513,9 @@ function runFfmpeg(m, out, onProgress) {
   return new Promise((resolve, reject) => {
     const child = spawn(FFMPEG, args, { stdio: ['ignore', 'pipe', 'pipe'] });
     const timer = setTimeout(() => child.kill('SIGKILL'), 240000);
+    const onAbort = () => child.kill('SIGKILL');
+    signal.addEventListener('abort', onAbort, { once: true });
+    if (signal.aborted) onAbort();
     let duration = 0;
     let errTail = '';
     child.stderr.on('data', (d) => {
@@ -1435,21 +1543,77 @@ function runFfmpeg(m, out, onProgress) {
 
 const BUSY = 'The server is merging another video, please try again in a few seconds.';
 
-function ensureMerged(id, it) {
-  if (it.mergedPath && fs.existsSync(it.mergedPath)) return Promise.resolve(it.mergedPath);
-  if (merging.has(id)) return merging.get(id);
-  if (activeMerges >= 2) return Promise.reject(new Error(BUSY));
+// Merged files: keep them briefly after the last use, and never let them pile up.
+const MERGE_KEEP_MS = 10 * 60 * 1000;
+const MERGE_MAX_BYTES = (Number(process.env.MERGE_MAX_MB) || 500) * 1024 * 1024;
+// A merge is cancelled when nobody has polled it for this long and no download is waiting.
+const MERGE_IDLE_MS = Number(process.env.MERGE_IDLE_MS) || 45000;
+const merged = new Map(); // id -> { path, size, used }
+
+function dropMerged(id) {
+  const f = merged.get(id);
+  if (!f) return;
+  merged.delete(id);
+  fs.unlink(f.path, () => {});
+}
+
+// Deletes the least recently used files until the total fits; `keep` is the one just made.
+function trimMerged(keep) {
+  let total = 0;
+  for (const f of merged.values()) total += f.size;
+  for (const [id, f] of [...merged].sort((a, b) => a[1].used - b[1].used)) {
+    if (total <= MERGE_MAX_BYTES) break;
+    if (id === keep) continue;
+    total -= f.size;
+    dropMerged(id);
+  }
+}
+
+setInterval(() => {
+  const now = Date.now();
+  for (const [id, f] of merged) {
+    if (now - f.used > MERGE_KEEP_MS || !store.has(id)) dropMerged(id);
+  }
+}, 60 * 1000).unref();
+
+setInterval(() => {
+  const now = Date.now();
+  for (const job of merging.values()) {
+    if (!job.waiters && now - job.seen > MERGE_IDLE_MS) job.ac.abort();
+  }
+}, 5000).unref();
+
+function mergedFile(id) {
+  const f = merged.get(id);
+  if (!f || !fs.existsSync(f.path)) return null;
+  f.used = Date.now();
+  return f.path;
+}
+
+function startMerge(id, it) {
+  const running = merging.get(id);
+  // A cancelled job stays listed until ffmpeg has exited.
+  if (running) return running.ac.signal.aborted ? null : running;
+  if (activeMerges >= 2) return null;
   activeMerges++;
   it.pct = 0;
   const out = path.join(MERGE_DIR, id + '.mp4');
-  const job = (async () => {
+  const job = { ac: new AbortController(), seen: Date.now(), waiters: 0 };
+  job.done = (async () => {
     await assertPublicHost(it.merge.video);
     await assertPublicHost(it.merge.audio);
-    it.mergedPath = await runFfmpeg(it.merge, out, (p) => { it.pct = p; });
-    return it.mergedPath;
+    await runFfmpeg(it.merge, out, (p) => { it.pct = p; }, job.ac.signal);
+    merged.set(id, { path: out, size: fs.statSync(out).size, used: Date.now() });
+    trimMerged(id);
+    return out;
   })().finally(() => {
     activeMerges--;
     merging.delete(id);
+  });
+  job.done.catch((e) => {
+    if (job.ac.signal.aborted) return console.log('[merge] nobody is waiting, cancelled');
+    console.warn('[merge] ' + e.message);
+    it.mergeError = 'Could not prepare the video. Please try again.';
   });
   merging.set(id, job);
   return job;
@@ -1462,34 +1626,43 @@ app.get('/api/prepare/:id', (req, res) => {
   if (!it || it.exp < Date.now()) {
     return res.status(404).json({ error: 'This download link has expired, please fetch the post again.' });
   }
-  if (!it.merge || (it.mergedPath && fs.existsSync(it.mergedPath))) return res.json({ ready: true, pct: 100 });
+  if (!it.merge || mergedFile(id)) return res.json({ ready: true, pct: 100 });
   if (it.mergeError) {
     const error = it.mergeError;
     delete it.mergeError;
     return res.status(502).json({ error });
   }
-  if (!merging.has(id)) {
-    if (activeMerges >= 2) return res.json({ ready: false, queued: true, pct: 0 });
-    ensureMerged(id, it).catch((e) => {
-      console.warn('[merge] ' + e.message);
-      it.mergeError = e.message === BUSY ? BUSY : 'Could not prepare the video. Please try again.';
-    });
-  }
+  const job = startMerge(id, it);
+  if (!job) return res.json({ ready: false, queued: true, pct: 0 });
+  job.seen = Date.now();
   res.json({ ready: false, pct: it.pct || 0 });
 });
 
 app.get('/api/file/:id', async (req, res, next) => {
   const it = store.get(req.params.id);
   if (!it || !it.merge || it.exp < Date.now()) return next();
-  try {
-    const file = await ensureMerged(req.params.id, it);
-    res.setHeader('Content-Type', 'video/mp4');
-    res.setHeader('Content-Disposition', `attachment; filename="${it.filename}"`);
-    res.sendFile(file);
-  } catch (e) {
-    console.warn('[merge] ' + e.message);
-    if (!res.headersSent) res.status(502).send('Could not prepare the video. Please try again.');
+  const id = req.params.id;
+  let file = mergedFile(id);
+  if (!file) {
+    const job = startMerge(id, it);
+    if (!job) return res.status(502).send(BUSY);
+    // This request counts as someone waiting until it ends.
+    job.waiters++;
+    res.once('close', () => {
+      job.waiters--;
+      job.seen = Date.now();
+    });
+    try {
+      file = await job.done;
+    } catch {
+      if (!res.headersSent && !res.destroyed) res.status(502).send('Could not prepare the video. Please try again.');
+      return;
+    }
   }
+  if (res.destroyed) return;
+  res.setHeader('Content-Type', 'video/mp4');
+  res.setHeader('Content-Disposition', `attachment; filename="${it.filename}"`);
+  res.sendFile(file);
 });
 
 function streamViaYtdlp(postUrl, it, req, res) {
@@ -1498,7 +1671,7 @@ function streamViaYtdlp(postUrl, it, req, res) {
     .filter(Boolean)
     .join('/');
   const args = ['-o', '-', '--no-warnings', '--quiet', '--no-part', '-f', format, '--', postUrl];
-  const child = spawn(YTDLP, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(YTDLP, args, { stdio: ['ignore', 'pipe', 'pipe'], detached: OWN_GROUP });
   let errText = '';
   let started = false;
   child.stderr.on('data', (d) => { errText += d; });
@@ -1520,7 +1693,9 @@ function streamViaYtdlp(postUrl, it, req, res) {
       if (!res.headersSent) res.status(502).send('Could not download the file. Please try again.');
     }
   });
-  res.on('close', () => child.kill('SIGKILL'));
+  res.on('close', () => {
+    if (child.exitCode === null) killTree(child);
+  });
 }
 
 app.get('/api/file/:id', (req, res, next) => {
@@ -1538,6 +1713,7 @@ app.get('/api/file/:id', async (req, res) => {
   res.on('close', () => ac.abort());
   try {
     await assertPublicHost(it.url);
+    if (req.query.fallback) console.log('[file] direct download failed, proxying ' + new URL(it.url).hostname);
     const headers = { 'User-Agent': UA, 'Accept-Encoding': 'identity', ...it.headers };
     if (req.headers.range) headers.Range = req.headers.range;
 

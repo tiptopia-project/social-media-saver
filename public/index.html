@@ -412,7 +412,6 @@
       a.download = o.filename;
       a.addEventListener('click', (ev) => {
         if (ev.button !== 0 || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey) return;
-        if (!o.merged) return;
         ev.preventDefault();
         downloadOne(o, a);
       });
@@ -472,7 +471,7 @@
     return key;
   }
 
-  function setTask(key, { state, label, meta, pct } = {}) {
+  function setTask(key, { state, label, meta, pct, linger } = {}) {
     const t = tasks.get(key);
     if (!t) return;
     if (label != null) t.lab.textContent = label;
@@ -481,7 +480,7 @@
     if (state) {
       t.li.className = 'task ' + state;
       t.icon.textContent = state === 'done' ? '✓' : state === 'fail' ? '✕' : '';
-      if (state === 'done') removeTask(key, 1200);
+      if (state === 'done') removeTask(key, linger || 1200);
       else if (state === 'fail') removeTask(key, 3500);
     }
   }
@@ -503,13 +502,53 @@
     for (const key of [...tasks.keys()]) removeTask(key, after);
   }
 
-  function browserDownload(o) {
+  function saveAs(href, filename) {
     const a = document.createElement('a');
-    a.href = fileUrl(o.id, true);
-    a.download = o.filename;
+    a.href = href;
+    a.download = filename;
     document.body.appendChild(a);
     a.click();
     a.remove();
+  }
+
+  // In-app browsers often ignore blob downloads without raising an error.
+  const IN_APP = /FBAN|FBAV|Instagram|Zalo|Line\/|musical_ly|BytedanceWebview/i.test(navigator.userAgent);
+  const STALL_MS = 20000;
+  const LOG_MS = 4000; // how long the "via CDN / via server" line stays on screen
+
+  // Fetch from the CDN in the browser. Throws on CORS, HTTP errors, stalls or short reads.
+  async function directDownload(o, key) {
+    const ac = new AbortController();
+    let timer;
+    const alive = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => ac.abort(), STALL_MS);
+    };
+    try {
+      alive();
+      const res = await fetch(o.direct, { referrerPolicy: 'no-referrer', credentials: 'omit', signal: ac.signal });
+      const type = res.headers.get('content-type') || '';
+      if (res.status !== 200 || /^text\/|json/i.test(type) || !res.body) throw new Error('Bad CDN response ' + res.status);
+      const total = Number(res.headers.get('content-length')) || 0;
+      let got = 0;
+      setTask(key, { label: 'Downloading via CDN — ' + o.filename });
+      const counter = new TransformStream({
+        transform(chunk, ctrl) {
+          alive();
+          got += chunk.byteLength;
+          const pct = total ? Math.floor((got / total) * 100) : 0;
+          setTask(key, { meta: total ? pct + '%' : fmtSize(got), pct });
+          ctrl.enqueue(chunk);
+        },
+      });
+      const blob = await new Response(res.body.pipeThrough(counter), { headers: { 'Content-Type': type } }).blob();
+      if (!blob.size || (total && blob.size < total)) throw new Error('Incomplete download');
+      const href = URL.createObjectURL(blob);
+      saveAs(href, o.filename);
+      setTimeout(() => URL.revokeObjectURL(href), 60000);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   async function waitForMerge(o, key) {
@@ -526,8 +565,22 @@
 
   async function downloadFile(o, key) {
     if (o.merged) await waitForMerge(o, key);
-    browserDownload(o);
-    setTask(key, { state: 'done', label: o.filename, meta: '', pct: 100 });
+    let fallback = false;
+    if (o.direct && !IN_APP) {
+      try {
+        setTask(key, { label: 'Connecting to CDN — ' + o.filename, meta: '' });
+        await directDownload(o, key);
+        console.log('[download] CDN:', o.filename);
+        setTask(key, { state: 'done', label: 'Saved via CDN — ' + o.filename, meta: '', pct: 100, linger: LOG_MS });
+        return;
+      } catch (err) {
+        console.log('[download] CDN failed, using server:', o.filename, err);
+        fallback = true;
+      }
+    }
+    saveAs(fileUrl(o.id, true) + (fallback ? '&fallback=1' : ''), o.filename);
+    console.log('[download] server:', o.filename);
+    setTask(key, { state: 'done', label: 'Downloading via server — ' + o.filename, meta: '', pct: 100, linger: LOG_MS });
   }
 
   async function downloadOne(o, link) {
