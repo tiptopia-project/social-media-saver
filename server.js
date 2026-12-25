@@ -158,8 +158,9 @@ function resOf(f) {
   return Math.min(f.width || f.height || 0, f.height || f.width || 0);
 }
 
+const h264 = (f) => (/^(h264|avc)/i.test(f.vcodec || '') ? 1 : 0);
+
 function onePerResolution(list) {
-  const h264 = (f) => (/^(h264|avc)/i.test(f.vcodec || '') ? 1 : 0);
   const seen = new Set();
   return [...list]
     .sort((a, b) => resOf(b) - resOf(a) || h264(b) - h264(a) || (b.tbr || 0) - (a.tbr || 0))
@@ -501,8 +502,12 @@ function mapYtdlp(info, platform) {
 
       let list = onePerResolution(progressive);
       if (canMerge) {
-        const have = new Set(list.map(resOf));
-        list = list.concat(onePerResolution(vOnly).filter((f) => !have.has(resOf(f))));
+        const byRes = new Map(list.map((f) => [resOf(f), f]));
+        for (const f of onePerResolution(vOnly)) {
+          const ready = byRes.get(resOf(f));
+          if (!ready || h264(f) > h264(ready)) byRes.set(resOf(f), f);
+        }
+        list = [...byRes.values()];
       }
       const silent = !list.length;
       if (silent) list = onePerResolution(vOnly);
@@ -583,9 +588,8 @@ function mapTiktok(info, url) {
   for (const f of list) {
     const res = resOf(f);
     const codec = codecOf(f);
-    const key = `${res}|${codec}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
+    if (seen.has(res)) continue;
+    seen.add(res);
     options.push({
       url: f.url,
       label: 'Video',

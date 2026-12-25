@@ -12,10 +12,18 @@
   let cursor = null;
   let busy = false;
 
-  const say = (text, isError) => {
-    msg.textContent = text || '';
+  const say = (text, isError, spinning) => {
+    msg.textContent = '';
     msg.className = 'status' + (isError ? ' error' : '');
+    if (spinning) {
+      const spin = document.createElement('span');
+      spin.className = 'spin';
+      spin.setAttribute('aria-hidden', 'true');
+      msg.appendChild(spin);
+    }
+    if (text) msg.appendChild(document.createTextNode(text));
   };
+  const loading = (text = 'Loading…') => say(text, false, true);
 
   const links = () => ctx.fs.collection(ctx.db, 'media_links');
   const checked = () => [...list.querySelectorAll('input:checked')];
@@ -86,7 +94,7 @@
       list.textContent = '';
       more.hidden = true;
     }
-    say('Loading…');
+    loading();
     const parts = [fs.orderBy('createdAt', 'desc'), fs.limit(PAGE)];
     if (cursor) parts.push(fs.startAfter(cursor));
     const snap = await fs.getDocs(fs.query(links(), ...parts));
@@ -101,7 +109,7 @@
     if (!items.length || !confirm(`Delete ${items.length} link(s)?`)) return;
     run(async () => {
       const { fs, db } = ctx;
-      say('Deleting…');
+      loading('Deleting…');
       for (let i = 0; i < items.length; i += BATCH) {
         const part = items.slice(i, i + BATCH);
         const batch = fs.writeBatch(db);
@@ -119,6 +127,7 @@
     run(async () => {
       const { fs, db } = ctx;
       let total = 0;
+      loading('Deleting…');
       for (;;) {
         const snap = await fs.getDocs(fs.query(links(), fs.limit(BATCH)));
         if (snap.empty) break;
@@ -126,7 +135,7 @@
         snap.docs.forEach((doc) => batch.delete(doc.ref));
         await batch.commit();
         total += snap.docs.length;
-        say(`Deleted ${total}…`);
+        loading(`Deleted ${total}…`);
       }
       await fetchPage(true);
     });
@@ -135,7 +144,7 @@
   async function start() {
     if (started) return;
     started = true;
-    say('Loading…');
+    loading();
     try {
       const base = await window.loadFirebase();
       const authApi = await import(base.sdk + 'firebase-auth.js');
@@ -145,8 +154,10 @@
       say('Could not load Firebase. Reload the page to try again.', true);
       return;
     }
-    say('');
+    let first = true;
     ctx.authApi.onAuthStateChanged(ctx.auth, (user) => {
+      if (first) say('');
+      first = false;
       login.hidden = !!user;
       logout.hidden = !user;
       panel.hidden = true;

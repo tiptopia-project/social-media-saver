@@ -256,6 +256,7 @@
   #a-list div { min-width: 0; overflow-wrap: anywhere; }
   #a-list a { color: var(--accent); }
   #a-list small { display: block; color: var(--muted); }
+  #a-msg { position: sticky; bottom: 0; padding: 10px 0; background: var(--paper); }
 </style>
 </head>
 <body>
@@ -303,7 +304,6 @@
       <button type="button" id="a-logout" hidden>Sign out</button>
       <a href="#">Back to home</a>
     </div>
-    <div id="a-msg" class="status" role="status"></div>
     <div id="a-panel" hidden>
       <div class="abar">
         <label><input type="checkbox" id="a-all"> Select all shown</label>
@@ -314,6 +314,7 @@
       <ul id="a-list"></ul>
       <div class="abar"><button type="button" id="a-more" hidden>Load more</button></div>
     </div>
+    <div id="a-msg" class="status" role="status"></div>
   </section>
 
 </main>
