@@ -1,14 +1,10 @@
-# Dependencies
 node_modules/
 
-# Local binaries: Render downloads Linux yt-dlp and FFmpeg during build
 bin/
 
-# Secrets and local environment files
 .env
 .env.*
 *cookies*.txt
 
-# Logs
 *.log
 npm-debug.log*

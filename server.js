@@ -14,13 +14,9 @@ const { Readable } = require('stream');
 const PORT = process.env.PORT || 3457;
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
-const LINK_TTL = 60 * 60 * 1000; // link tải sống 1 giờ
+const LINK_TTL = 60 * 60 * 1000;
 
 class UserError extends Error {}
-
-/* ------------------------------------------------------------------ */
-/* Cấu hình yt-dlp + cookies                                           */
-/* ------------------------------------------------------------------ */
 
 const localBin = ['yt-dlp', 'yt-dlp.exe']
   .map((n) => path.join(__dirname, 'bin', n))
@@ -47,7 +43,6 @@ try {
 
 let COOKIE_FILE = null;
 (function setupCookies() {
-  // Ưu tiên file cookies.txt đặt cạnh server.js (chạy local), sau đó mới tới biến môi trường (Render).
   const localFile = process.env.COOKIES_FILE || path.join(__dirname, 'cookies.txt');
   if (fs.existsSync(localFile)) {
     COOKIE_FILE = localFile;
@@ -70,10 +65,6 @@ execFile(YTDLP, ['--version'], { timeout: 15000 }, (err, stdout) => {
   ytdlpVersion = err ? null : String(stdout).trim();
   console.log(ytdlpVersion ? `yt-dlp ${ytdlpVersion}` : 'yt-dlp not found (only X still works fully; TikTok needs yt-dlp).');
 });
-
-/* ------------------------------------------------------------------ */
-/* Tiện ích                                                            */
-/* ------------------------------------------------------------------ */
 
 const IMG_EXT = ['jpg', 'jpeg', 'png', 'webp', 'gif', 'avif'];
 const DEFAULT_EXT = { photo: 'jpg', video: 'mp4', audio: 'mp3' };
@@ -163,12 +154,10 @@ async function assertPublicHost(u) {
   }
 }
 
-// Video dọc: "720p" tính theo cạnh ngắn
 function resOf(f) {
   return Math.min(f.width || f.height || 0, f.height || f.width || 0);
 }
 
-// Sắp từ nét nhất xuống, mỗi độ phân giải giữ một bản (ưu tiên H.264 rồi tới bitrate cao)
 function onePerResolution(list) {
   const h264 = (f) => (/^(h264|avc)/i.test(f.vcodec || '') ? 1 : 0);
   const seen = new Set();
@@ -181,10 +170,6 @@ function onePerResolution(list) {
       return true;
     });
 }
-
-/* ------------------------------------------------------------------ */
-/* Đo kích thước thật + dung lượng của từng bản video                   */
-/* ------------------------------------------------------------------ */
 
 async function probeBytes(url, headers) {
   try {
@@ -201,7 +186,7 @@ async function probeBytes(url, headers) {
       return Number(total) || 0;
     } finally {
       clearTimeout(timer);
-      ac.abort(); // không tải phần thân
+      ac.abort();
     }
   } catch {
     return 0;
@@ -216,7 +201,6 @@ async function probeDimensions(url, headers) {
     return null;
   }
   return new Promise((resolve) => {
-    // ffmpeg -i không có file ra sẽ báo lỗi, nhưng vẫn in thông tin luồng ở stderr
     execFile(FFMPEG, ['-hide_banner', '-headers', ffHeaders(pickHeaders(headers)), '-i', url], { timeout: 10000 }, (_e, _o, stderr) => {
       const text = String(stderr || '');
       const m = text.match(/Video:[^\n]*?\b(\d{2,5})x(\d{2,5})\b/);
@@ -231,7 +215,6 @@ async function probeDimensions(url, headers) {
 
 async function measure(o) {
   let { width, height, size: bytes } = o;
-  // link TikTok cần cookie của yt-dlp → dùng số liệu yt-dlp trả về
   if (!o.ytdlp) {
     const url = o.merge ? o.merge.video : o.url;
     const headers = o.merge ? o.merge.vh : o.headers;
@@ -261,7 +244,6 @@ async function measure(o) {
     tag: [dims ? `${width}x${height}` : o.label, o.codec].filter(Boolean).join('-'),
     area: (width || 0) * (height || 0),
     bytes: bytes || 0,
-    // cùng khung hình → chỉ giữ một nút
     key: dims ? dims + (o.variant || '') : null,
   };
 }
@@ -269,18 +251,15 @@ async function measure(o) {
 const hasLogo = (o) => (/\blogo\b/.test(o.note || '') ? 1 : 0);
 const isH265 = (o) => (o.codec === 'H.265' ? 1 : 0);
 
-// Lọc trước khi đo: chỉ giữ bản nét nhất + bản tốt nhất đã có sẵn hình và tiếng (khỏi ghép)
 function pickOptions(options) {
   const rank = (a, b) => resOf(b) - resOf(a) || hasLogo(a) - hasLogo(b) || isH265(a) - isH265(b);
   const largest = [...options].sort(rank)[0];
   const ready = options.filter((o) => !o.merge && !o.silent && o.note !== 'no audio').sort(rank)[0];
   if (!ready) return largest ? [largest] : [];
-  // bản nét nhất không cao hơn bản có sẵn → một bản là đủ
   if (resOf(ready) && resOf(largest) <= resOf(ready)) return [ready];
   return largest === ready ? [ready] : [ready, largest];
 }
 
-// onProgress (chỉ khi bài có hơn 1 video): số video đã đo xong và % số bản đã đo
 async function describeVideos(result, onProgress) {
   const videos = result.media.filter((m) => m.type === 'video');
   for (const m of videos) m.options = pickOptions(m.options);
@@ -295,7 +274,6 @@ async function describeVideos(result, onProgress) {
   report();
   for (const m of videos) {
     const measured = [];
-    // đo từng nhóm 4 bản để không mở quá nhiều tiến trình cùng lúc
     for (let i = 0; i < m.options.length; i += 4) {
       measured.push(...(await Promise.all(m.options.slice(i, i + 4).map(async (o) => {
         const r = await measure(o);
@@ -306,19 +284,14 @@ async function describeVideos(result, onProgress) {
     }
     const seen = new Set();
     m.options = measured
-      // cùng khung hình: ưu tiên bản không logo, rồi H.264, rồi bản nặng nhất
       .sort((a, b) => b.area - a.area || hasLogo(a) - hasLogo(b) || isH265(a) - isH265(b) || !!a.merge - !!b.merge || b.bytes - a.bytes)
       .filter((o) => !o.key || (!seen.has(o.key) && seen.add(o.key)))
-      .reverse(); // hiển thị từ thấp đến cao, bản cao nhất nằm dưới cùng
+      .reverse();
     doneVideos++;
     report();
   }
   return result;
 }
-
-/* ------------------------------------------------------------------ */
-/* Kho link tạm: id -> nguồn thật (client không bao giờ gửi URL tải)   */
-/* ------------------------------------------------------------------ */
 
 const store = new Map();
 setInterval(() => {
@@ -374,11 +347,6 @@ function finalize(platform, result) {
   };
 }
 
-/* ------------------------------------------------------------------ */
-/* Nhà cung cấp dữ liệu                                                */
-/* ------------------------------------------------------------------ */
-
-// --- X: dùng API công khai của FxTwitter (có cả ảnh, video, GIF) ----
 function twimgOriginal(u) {
   try {
     const x = new URL(u);
@@ -402,7 +370,7 @@ function xVideoOptions(it) {
   const variants = (it.formats || it.variants || [])
     .filter((f) => f.url && /\.mp4(\?|$)/i.test(f.url))
     .map((f) => {
-      const size = f.url.match(/\/(\d+)x(\d+)\//); // link video của X có dạng .../720x1280/...
+      const size = f.url.match(/\/(\d+)x(\d+)\//);
       return {
         url: f.url,
         width: f.width || (size && Number(size[1])),
@@ -442,7 +410,7 @@ async function viaFx(url) {
     ];
   };
   let all = listOf(t);
-  if (!all.length && t.quote) all = listOf(t.quote); // bài trích dẫn
+  if (!all.length && t.quote) all = listOf(t.quote);
 
   const media = all
     .map((it) => {
@@ -462,7 +430,6 @@ async function viaFx(url) {
   return { author: a.screen_name || a.name || '', title: t.text || '', media };
 }
 
-// --- X dự phòng: API VxTwitter (dùng khi FxTwitter trả NOT_FOUND hoặc thiếu media) ----
 async function viaVx(url) {
   const m = new URL(url).pathname.match(/status(?:es)?\/(\d+)/);
   if (!m) throw new UserError('X links must look like .../status/<number>.');
@@ -474,7 +441,7 @@ async function viaVx(url) {
   if (!j || !Array.isArray(j.media_extended)) throw new Error('VxTwitter returned no data (HTTP ' + r.status + ')');
 
   let all = j.media_extended;
-  if (!all.length && j.qrt) all = j.qrt.media_extended || []; // bài trích dẫn
+  if (!all.length && j.qrt) all = j.qrt.media_extended || [];
 
   const media = all
     .filter((it) => it.url && (it.type === 'video' || it.type === 'gif'))
@@ -493,7 +460,6 @@ async function viaVx(url) {
   return { author: j.user_screen_name || j.user_name || '', title: j.text || '', media };
 }
 
-// --- yt-dlp: TikTok, Instagram, Facebook (và dự phòng cho X) ----
 function runYtdlp(url, platform) {
   const args = ['-J', '--no-warnings', '--skip-download', '--playlist-end', '20', '--socket-timeout', '20'];
   if (COOKIE_FILE && (platform === 'x' || platform === 'instagram' || platform === 'facebook' || platform === 'reddit')) {
@@ -533,7 +499,6 @@ function mapYtdlp(info, platform) {
         .sort((a, b) => (b.abr || b.tbr || 0) - (a.abr || a.tbr || 0))[0];
       const canMerge = ffmpegOk && !!ba;
 
-      // Mỗi độ phân giải: có sẵn hình + tiếng thì dùng luôn, không thì ghép bằng ffmpeg
       let list = onePerResolution(progressive);
       if (canMerge) {
         const have = new Set(list.map(resOf));
@@ -587,16 +552,14 @@ async function viaYtdlp(url, platform) {
   return mapYtdlp(await runYtdlp(url, platform), platform);
 }
 
-// --- TikTok: yt-dlp, liệt kê mọi độ phân giải / codec tải được ----
 function mapTiktok(info, url) {
   const all = (info.formats || []).filter(
     (f) => f.url && f.format_id && ['https', 'http'].includes(f.protocol) && f.vcodec !== 'none' && f.acodec !== 'none'
   );
-  // bytevc2 không phát được trên trình phát thông thường
   const playable = all.filter((f) => !/bytevc2/i.test(`${f.format_id} ${f.vcodec || ''}`));
   const isMarked = (f) => /watermark/i.test(f.format_note || '');
   const clean = playable.filter((f) => !isMarked(f));
-  const list = clean.length ? clean : playable; // chỉ dùng bản có logo khi không còn bản nào khác
+  const list = clean.length ? clean : playable;
 
   const codecOf = (f) => {
     const v = String(f.vcodec || '');
@@ -604,7 +567,6 @@ function mapTiktok(info, url) {
     if (/^(h265|hevc|hvc1|hev1|bytevc1)/i.test(v)) return 'H.265';
     return '';
   };
-  // video dọc: "720p" tính theo cạnh ngắn
   const resOf = (f) => Math.min(f.width || f.height || 0, f.height || f.width || 0);
   const sizeOf = (f) => f.filesize || f.filesize_approx || 0;
 
@@ -621,7 +583,7 @@ function mapTiktok(info, url) {
   for (const f of list) {
     const res = resOf(f);
     const codec = codecOf(f);
-    const key = `${res}|${codec}`; // bỏ các link trùng (khác máy chủ CDN)
+    const key = `${res}|${codec}`;
     if (seen.has(key)) continue;
     seen.add(key);
     options.push({
@@ -633,7 +595,7 @@ function mapTiktok(info, url) {
       height: f.height,
       size: sizeOf(f),
       ext: f.ext || 'mp4',
-      ytdlp: url, // link CDN của TikTok gắn với cookie của yt-dlp → để chính yt-dlp stream file
+      ytdlp: url,
       ytdlpFormat: f.format_id,
       ytdlpSize: f.width && f.height ? { width: f.width, height: f.height } : null,
     });
@@ -653,15 +615,11 @@ async function viaTiktok(url) {
   try {
     return mapTiktok(await runYtdlp(url, 'tiktok'), url);
   } catch (e) {
-    // link rút gọn có thể trỏ tới slideshow ảnh
     if (/Unsupported URL.*\/photo\//i.test(e.message)) throw photoError();
     throw e;
   }
 }
 
-
-
-// --- Instagram: API web nội bộ + cookies đăng nhập (ảnh gốc, carousel, video) ----
 const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
 function shortcodeToId(sc) {
   let id = 0n;
@@ -685,7 +643,6 @@ function readCookieJar(domainPart) {
   return jar;
 }
 
-// Các bản hình / tiếng tách riêng nằm trong video_dash_manifest (XML)
 function parseDash(xml) {
   const out = [];
   for (const m of String(xml || '').matchAll(/<Representation\b([^>]*)>([\s\S]*?)<\/Representation>/g)) {
@@ -706,7 +663,7 @@ function parseDash(xml) {
 }
 
 function igVideoOptions(it) {
-  const ready = onePerResolution(it.video_versions); // đã có sẵn hình + tiếng
+  const ready = onePerResolution(it.video_versions);
   const have = new Set(ready.map(resOf));
   const dash = parseDash(it.video_dash_manifest);
   const audio = dash.filter((f) => f.audio).sort((a, b) => b.tbr - a.tbr)[0];
@@ -745,8 +702,6 @@ function mapIgItem(it) {
   return [];
 }
 
-
-// Lấy một giá trị JSON (mảng/đối tượng) bắt đầu tại vị trí start của chuỗi, có tính tới chuỗi và escape.
 function extractJsonAt(str, start) {
   const open = str[start];
   const close = open === '[' ? ']' : '}';
@@ -768,7 +723,6 @@ function extractJsonAt(str, start) {
   return null;
 }
 
-// Mở trang bài đăng bằng cookies; dữ liệu bài đăng nằm sẵn trong HTML.
 async function igItemFromPage(shortcode, cookie) {
   const r = await fetch(`https://www.instagram.com/p/${shortcode}/`, {
     headers: {
@@ -880,7 +834,6 @@ async function viaIgApi(url) {
   };
 }
 
-// --- Instagram: trang embed công khai (thường có ảnh đầy đủ, không bị cắt vuông) ----
 async function viaIgEmbed(url) {
   const m = new URL(url).pathname.match(/\/(?:p|reel|reels|tv)\/([A-Za-z0-9_-]+)/);
   if (!m) throw new Error('Instagram link has no post code');
@@ -922,12 +875,9 @@ async function viaIgEmbed(url) {
   return { author: au ? decodeHtml(au[1]) : '', title: '', media };
 }
 
-
-// Story Facebook: dữ liệu nằm trong các khối <script type="application/json">.
-// Mỗi video có videoId; bản SD/HD (đủ tiếng) ở progressive_urls, bản nét cao (DASH) ghép theo cùng ID.
 function fbStoryVideos(html) {
-  const videos = new Map(); // videoId -> { SD, HD }, giữ đúng thứ tự story
-  const dash = new Map(); // videoId -> danh sách luồng hình/tiếng
+  const videos = new Map();
+  const dash = new Map();
 
   const walk = (o) => {
     if (!o || typeof o !== 'object') return;
@@ -981,7 +931,6 @@ function fbStoryVideos(html) {
 
       const streams = dash.get(id) || [];
       const audio = streams.filter((f) => f.audio).sort((a, b) => b.tbr - a.tbr)[0];
-      // cần ffmpeg và luồng tiếng để ghép
       if (ffmpegOk && audio) {
         onePerResolution(streams.filter((f) => !f.audio)).forEach((f, i) => {
           options.push({
@@ -998,7 +947,6 @@ function fbStoryVideos(html) {
     .filter((m) => m.options.length);
 }
 
-// --- Facebook (story, bài cần đăng nhập): mở trang bằng cookies rồi đọc link media trong HTML ----
 async function viaFbPage(url) {
   const jar = readCookieJar('facebook.com');
   if (!jar.c_user || !jar.xs) {
@@ -1068,7 +1016,6 @@ async function viaFbPage(url) {
   return { author: '', title: t ? decodeHtml(t[1]) : '', media };
 }
 
-// --- Dự phòng: đọc thẻ Open Graph của trang công khai ----
 async function viaOg(url) {
   const r = await fetch(url, {
     headers: {
@@ -1094,7 +1041,6 @@ async function viaOg(url) {
   return { author: '', title: meta('og:title') || '', media };
 }
 
-// --- Reddit: API JSON kèm cookie đăng nhập (bắt buộc), video/GIF, RedGifs, Imgur ----
 const isRedditHost = (h) => /(^|\.)(reddit\.com|redd\.it)$/i.test(h);
 
 function redditHeaders() {
@@ -1102,7 +1048,6 @@ function redditHeaders() {
   return { 'User-Agent': UA, Cookie: Object.entries(jar).map(([k, v]) => `${k}=${v}`).join('; ') };
 }
 
-// Link chia sẻ (/s/…), v.redd.it, redd.it → tìm ra mã bài đăng (chỉ đi theo chuyển hướng trong Reddit)
 async function redditPostId(url) {
   let u = new URL(url);
   for (let i = 0; i < 5; i++) {
@@ -1202,7 +1147,6 @@ async function viaReddit(url) {
     const v = img && img.variants && img.variants.mp4 && img.variants.mp4.source;
     add(gifOptions(link, v && v.url, img && img.source.width, img && img.source.height));
   }
-  // Bản xem trước video do Reddit tạo cho link ngoài
   if (!media.length && post.preview && post.preview.reddit_video_preview) add(await redditVideo(post.preview.reddit_video_preview));
 
   if (!media.length) throw new UserError('No video or GIF found in this Reddit post.');
@@ -1214,14 +1158,12 @@ async function viaReddit(url) {
 
 const NO_PHOTO = 'No video found in this post. Photo downloads are only supported for Instagram.';
 
-// Mỗi nguồn có nhãn [tên hiển thị, hàm] để báo tiến trình cho người dùng
 const PROVIDERS = {
   x: [['FxTwitter', viaFx], ['VxTwitter', viaVx], ['yt-dlp', (u) => viaYtdlp(u, 'x')]],
   tiktok: [['yt-dlp', viaTiktok]],
   instagram: [['Instagram API', viaIgApi], ['yt-dlp', (u) => viaYtdlp(u, 'instagram')], ['Instagram embed page', viaIgEmbed]],
   reddit: [['Reddit API', viaReddit], ['yt-dlp', (u) => viaYtdlp(u, 'reddit')]],
   facebook: [
-    // yt-dlp không hỗ trợ story Facebook nên bỏ qua để khỏi in cảnh báo vô ích
     ['yt-dlp', (u) => (/\/stories\//.test(u) ? Promise.reject(new Error('story: use the page reader')) : viaYtdlp(u, 'facebook'))],
     ['Facebook page', viaFbPage],
     ['Open Graph tags', (u) => (/\/stories\//.test(u) ? Promise.reject(new Error('story: no Open Graph data')) : viaOg(u))],
@@ -1238,11 +1180,6 @@ const HINTS = {
   tiktok: 'Could not get media from this video. Check the link and try again in a few minutes.',
 };
 
-/* ------------------------------------------------------------------ */
-/* Kiểm tra link phải trỏ tới MỘT bài đăng cụ thể                      */
-/* (từ chối link tài khoản, trang cá nhân, tên miền trần, tab video…)  */
-/* ------------------------------------------------------------------ */
-
 const POST_EXAMPLES = {
   reddit: 'https://www.reddit.com/r/<subreddit>/comments/<id>/… (or a share link …/s/<code>)',
   x: 'https://x.com/<username>/status/<number>',
@@ -1253,7 +1190,7 @@ const POST_EXAMPLES = {
 
 function isPostUrl(u, platform) {
   const host = u.hostname.toLowerCase();
-  const p = u.pathname.replace(/\/+$/, ''); // bỏ dấu / ở cuối
+  const p = u.pathname.replace(/\/+$/, '');
   const q = u.searchParams;
 
   switch (platform) {
@@ -1266,7 +1203,7 @@ function isPostUrl(u, platform) {
       return /\/status(?:es)?\/\d+/.test(p);
 
     case 'tiktok':
-      if (/^(vm|vt)\./.test(host)) return /^\/[\w-]{4,}$/.test(p); // link rút gọn
+      if (/^(vm|vt)\./.test(host)) return /^\/[\w-]{4,}$/.test(p);
       return (
         /^\/@[^/]+\/(?:video|photo)\/\d+/.test(p) ||
         /^\/t\/[\w-]+/.test(p) ||
@@ -1275,7 +1212,6 @@ function isPostUrl(u, platform) {
       );
 
     case 'instagram':
-      // /p/<mã>, /reel/<mã>, /reels/<mã>, /tv/<mã>, /<user>/p/<mã>, /share/p|reel/<mã>, /stories/<user>/<số>
       return (
         /^\/(?:[\w.]+\/)?(?:p|reels?|tv)\/(?!audio(?:\/|$))[\w-]+/.test(p) ||
         /^\/stories\/[\w.]+\/\d+/.test(p)
@@ -1289,7 +1225,7 @@ function isPostUrl(u, platform) {
       return (
         /\/(?:posts|videos|photos|permalink|reels?)\/[^/]+/.test(p) ||
         /^\/share\/[pvr]\/[^/]+/.test(p) ||
-        /^\/stories\/\d+(?:\/[^/]+)?$/.test(p) || // /stories/<id> hoặc /stories/<id>/<mã story>
+        /^\/stories\/\d+(?:\/[^/]+)?$/.test(p) ||
         /^\/stories\/[^/]+\/[^/]+/.test(p)
       );
   }
@@ -1308,7 +1244,6 @@ function assertPostUrl(u, platform) {
 }
 
 async function resolveUrl(raw, emit = () => {}) {
-  // begin('...') phát sự kiện bắt đầu một tác vụ và trả về hàm kết thúc (ok = true/false)
   let seq = 0;
   const begin = (text) => {
     const id = ++seq;
@@ -1330,7 +1265,7 @@ async function resolveUrl(raw, emit = () => {}) {
     }
     platform = detectPlatform(u);
     if (!platform) throw new UserError('Only links from Facebook, Instagram, TikTok, X and Reddit are supported.');
-    assertPostUrl(u, platform); // bắt buộc là link bài đăng cụ thể, không nhận link tài khoản/tên miền
+    assertPostUrl(u, platform);
   } catch (e) {
     endCheck(false);
     throw e;
@@ -1343,7 +1278,6 @@ async function resolveUrl(raw, emit = () => {}) {
   for (const [label, provider] of PROVIDERS[platform]) {
     try {
       const r = await provider(u.toString());
-      // Chỉ Instagram hỗ trợ tải ảnh; nền tảng khác chỉ giữ video
       if (platform !== 'instagram' && r && r.media && r.media.length) {
         r.media = r.media.filter((m) => m.type !== 'photo');
         if (!r.media.length) throw new UserError(NO_PHOTO);
@@ -1369,10 +1303,6 @@ async function resolveUrl(raw, emit = () => {}) {
   }
   throw lastUserError || new UserError(HINTS[platform]);
 }
-
-/* ------------------------------------------------------------------ */
-/* Server                                                              */
-/* ------------------------------------------------------------------ */
 
 const app = express();
 app.disable('x-powered-by');
@@ -1405,7 +1335,6 @@ app.get('/api/health', (req, res) => {
 });
 
 app.post('/api/resolve', rateLimit, async (req, res) => {
-  // ?stream=1: trả về từng dòng JSON (NDJSON) để trình duyệt hiện các tác vụ đang xử lý
   const stream = req.query.stream === '1';
   const send = (o) => {
     if (!res.writableEnded && !res.destroyed) res.write(JSON.stringify(o) + '\n');
@@ -1414,7 +1343,7 @@ app.post('/api/resolve', rateLimit, async (req, res) => {
     res.status(200);
     res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache');
-    res.setHeader('X-Accel-Buffering', 'no'); // tắt buffer của proxy (Render/nginx)
+    res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders();
   }
   try {
@@ -1438,7 +1367,6 @@ app.post('/api/resolve', rateLimit, async (req, res) => {
   }
 });
 
-// Dự phòng khi CDN không cho trình duyệt tải ảnh bìa trực tiếp
 app.get('/api/thumb/:id', async (req, res) => {
   const it = store.get(req.params.id);
   if (!it || !it.thumbUrl || it.exp < Date.now()) return res.sendStatus(404);
@@ -1455,7 +1383,6 @@ app.get('/api/thumb/:id', async (req, res) => {
   }
 });
 
-// --- Ghép hình + tiếng bằng ffmpeg (copy luồng, không mã hoá lại hình) ----
 const merging = new Map();
 let activeMerges = 0;
 
@@ -1464,7 +1391,6 @@ function ffHeaders(h) {
   return Object.entries(all).map(([k, v]) => `${k}: ${v}\r\n`).join('');
 }
 
-// onProgress nhận 0–99 dựa trên thời lượng video mà ffmpeg in ra
 function runFfmpeg(m, out, onProgress) {
   const args = [
     '-y', '-hide_banner', '-nostats', '-progress', 'pipe:1',
@@ -1525,7 +1451,6 @@ function ensureMerged(id, it) {
   return job;
 }
 
-// Trang web hỏi liên tục để hiện tiến trình ghép; lần hỏi đầu tiên sẽ bắt đầu ghép
 app.get('/api/prepare/:id', (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   const { id } = req.params;
@@ -1536,7 +1461,7 @@ app.get('/api/prepare/:id', (req, res) => {
   if (!it.merge || (it.mergedPath && fs.existsSync(it.mergedPath))) return res.json({ ready: true, pct: 100 });
   if (it.mergeError) {
     const error = it.mergeError;
-    delete it.mergeError; // lần bấm sau sẽ thử lại
+    delete it.mergeError;
     return res.status(502).json({ error });
   }
   if (!merging.has(id)) {
@@ -1564,7 +1489,6 @@ app.get('/api/file/:id', async (req, res, next) => {
 });
 
 function streamViaYtdlp(postUrl, it, req, res) {
-  // tải đúng bản người dùng chọn; nếu mã định dạng đã đổi thì lấy bản cùng kích thước
   const sz = it.ytdlpSize;
   const format = [it.ytdlpFormat, sz && `best[width=${sz.width}][height=${sz.height}]`, 'best[ext=mp4]', 'best']
     .filter(Boolean)

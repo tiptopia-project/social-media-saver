@@ -56,7 +56,6 @@
     max-width: 16ch;
   }
 
-  /* Logo + tên ứng dụng */
   .brand {
     display: flex;
     align-items: center;
@@ -66,9 +65,7 @@
     font-size: clamp(2.1rem, 6.6vw, 3.2rem);
   }
   .brand img { width: clamp(72px, 17vw, 110px); height: auto; flex: none; }
-  /* Chữ chuyển màu: X → TikTok → Instagram → Facebook */
   .brand span {
-    /* lớp 1: vệt sáng trắng, lớp 2: màu chữ */
     background:
       linear-gradient(105deg, transparent 30%, #fff 50%, transparent 70%) -70% 0 / 40% 100% no-repeat,
       linear-gradient(90deg, var(--ink) 0%, #25c9d0 25%, #fe2c55 48%, #d62976 68%, #1877f2 84%, #ff4500 100%);
@@ -76,13 +73,12 @@
     background-clip: text;
     color: transparent;
     padding-bottom: .08em;
-    animation: shine 2.4s ease-in-out 1s 1 forwards; /* chỉ chạy 1 lần khi mở trang */
+    animation: shine 2.4s ease-in-out 1s 1 forwards;
   }
   @keyframes shine { to { background-position: 170% 0, 0 0; } }
 
   .intro { margin: 0 0 14px; color: var(--muted); text-align: left; font-size: clamp(.78rem, 3.5vw, .9rem); }
 
-  /* Ô nhập: một "khe" lớn là điểm nhấn duy nhất của trang */
   .slot {
     display: flex;
     gap: 0;
@@ -145,7 +141,7 @@
   .platforms span.on { color: var(--ink); border-color: var(--accent); }
 
   .status { margin: 28px 2px 0; color: var(--muted); }
-  .status:empty { display: none; } /* rỗng thì không chiếm chỗ */
+  .status:empty { display: none; }
   .tasks:not([hidden]) + .status { margin-top: 14px; }
   .status.error { color: var(--bad); font-weight: 500; }
   .spin {
@@ -155,7 +151,6 @@
   }
   @keyframes spin { to { transform: rotate(360deg); } }
 
-  /* Các tác vụ đang xử lý: hiện khi đang chạy, tự ẩn khi xong */
   .tasks { list-style: none; margin: 22px 0 0; padding: 0; display: grid; gap: 8px; overflow: hidden; }
   .tasks[hidden] { display: none; }
   .task {
@@ -187,7 +182,6 @@
   @keyframes taskin { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
   .dl.busy { opacity: .55; pointer-events: none; }
 
-  /* Thông tin liên hệ cuối trang */
 .contact {
   display: flex;
   flex-direction: column;
@@ -202,7 +196,6 @@
   font-size: .92rem;
 }
 
-  /* Kết quả */
   .summary {
     display: flex; align-items: baseline; justify-content: space-between; gap: 16px;
     margin-top: 36px; padding-bottom: 12px; border-bottom: 2px solid var(--ink);
@@ -235,7 +228,6 @@
 
   @media (max-width: 520px) {
     main { padding-top: 36px; }
-    /* Header gọn hơn trên điện thoại: chữ nhỏ lại một chút, không rớt hàng */
     .brand { font-size: clamp(1.4rem, 6.4vw, 2rem); gap: 10px; }
     .brand span { white-space: nowrap; }
     .brand img { width: clamp(54px, 14.5vw, 74px); }
@@ -249,10 +241,26 @@
     .summary { flex-direction: column; align-items: stretch; }
   }
   @media (prefers-reduced-motion: reduce) { .brand span { animation: none; } .spin, .task .ticon { animation-duration: 2.4s; } .task { animation: none; transition: none; } }
+  [hidden] { display: none !important; }
+  .abar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 14px 0; }
+  #admin button {
+    font: 600 .92rem "Instrument Sans", sans-serif; cursor: pointer; padding: 7px 12px;
+    background: transparent; color: var(--ink); border: 1.5px solid var(--ink); border-radius: var(--radius);
+  }
+  #admin button:disabled { opacity: .45; cursor: default; }
+  #a-list { list-style: none; margin: 0; padding: 0; }
+  #a-list li {
+    display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 12px;
+    padding: 12px 0; border-bottom: 1px solid var(--line);
+  }
+  #a-list div { min-width: 0; overflow-wrap: anywhere; }
+  #a-list a { color: var(--accent); }
+  #a-list small { display: block; color: var(--muted); }
 </style>
 </head>
 <body>
 <main>
+  <div id="home">
   <h1 class="brand"><img src="logo.png" alt="" width="96" height="85"><span>Social Media Saver</span></h1>
 
   <p class="intro">Download videos from 5 platforms below.<br><i class="bi bi-instagram" aria-hidden="true"></i> <em>Instagram also supports HD photos.</em></p>
@@ -286,6 +294,28 @@
   </div>
 </footer>
 
+  </div>
+
+  <section id="admin" hidden>
+    <h1>Saved links</h1>
+    <div class="abar">
+      <button type="button" id="a-login" hidden>Sign in with Google</button>
+      <button type="button" id="a-logout" hidden>Sign out</button>
+      <a href="#">Back to home</a>
+    </div>
+    <div id="a-msg" class="status" role="status"></div>
+    <div id="a-panel" hidden>
+      <div class="abar">
+        <label><input type="checkbox" id="a-all"> Select all shown</label>
+        <button type="button" id="a-reload">Reload</button>
+        <button type="button" id="a-del-selected" disabled>Delete selected</button>
+        <button type="button" id="a-del-all" disabled>Delete all</button>
+      </div>
+      <ul id="a-list"></ul>
+      <div class="abar"><button type="button" id="a-more" hidden>Load more</button></div>
+    </div>
+  </section>
+
 </main>
 
 <script>
@@ -313,7 +343,6 @@
   }
   input.addEventListener('input', markPlatform);
 
-  // Nút Paste: đọc clipboard, điền vào ô rồi chạy Get media ngay
   $('#paste').addEventListener('click', async () => {
     let text;
     try {
@@ -330,7 +359,7 @@
       setStatus('Your clipboard is empty. Copy the link of a post first.', true);
       return;
     }
-    if (go.disabled) return; // đang lấy media thì không chạy chồng
+    if (go.disabled) return;
     if (form.requestSubmit) form.requestSubmit();
     else form.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
   });
@@ -357,9 +386,8 @@
 
   function renderRow(m, index) {
     const row = el('div', 'row');
-    const best = m.options[m.options.length - 1]; // danh sách xếp từ thấp đến cao
+    const best = m.options[m.options.length - 1];
 
-    // chỉ hiện ảnh bìa: tải thẳng từ CDN, bị chặn thì mới qua server
     const thumb = el('div', 'thumb');
     if (m.thumbId) {
       const img = new Image();
@@ -379,11 +407,10 @@
     const opts = el('div', 'opts');
     m.options.forEach((o) => {
       const a = el('a', 'dl');
-      a.href = fileUrl(o.id, true); // vẫn giữ href để chuột phải / mở tab mới hoạt động
+      a.href = fileUrl(o.id, true);
       a.download = o.filename;
       a.addEventListener('click', (ev) => {
         if (ev.button !== 0 || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey) return;
-        // không cần ghép: để trình duyệt tự tải theo link
         if (!o.merged) return;
         ev.preventDefault();
         downloadOne(o, a);
@@ -418,9 +445,8 @@
     data.media.forEach((m, i) => out.appendChild(renderRow(m, i)));
   }
 
-  /* ---------------- Khung tác vụ đang xử lý ---------------- */
   const tasksEl = $('#tasks');
-  const tasks = new Map(); // key -> { li, icon, lab, meta, bar }
+  const tasks = new Map();
   let taskSeq = 0;
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -454,13 +480,11 @@
     if (state) {
       t.li.className = 'task ' + state;
       t.icon.textContent = state === 'done' ? '✓' : state === 'fail' ? '✕' : '';
-      // mục nào xong thì tự trượt sang bên rồi ẩn
       if (state === 'done') removeTask(key, 1200);
       else if (state === 'fail') removeTask(key, 3500);
     }
   }
 
-  // Ẩn một tác vụ sau `after` ms; khi không còn tác vụ nào thì ẩn luôn cả khung
   function removeTask(key, after = 0) {
     setTimeout(() => {
       const t = tasks.get(key);
@@ -478,7 +502,6 @@
     for (const key of [...tasks.keys()]) removeTask(key, after);
   }
 
-  /* ---------------- Tải file: trang chỉ lo phần ghép, trình duyệt lo phần tải ---------------- */
   function browserDownload(o) {
     const a = document.createElement('a');
     a.href = fileUrl(o.id, true);
@@ -488,7 +511,6 @@
     a.remove();
   }
 
-  // Chờ server ghép xong hình + tiếng, hiện phần trăm
   async function waitForMerge(o, key) {
     setTask(key, { state: 'run', label: 'Merging video and audio — ' + o.filename, meta: '0%', pct: 0 });
     for (;;) {
@@ -522,7 +544,45 @@
     }
   }
 
-  /* ---------------- Lấy media: hiện từng bước server đang làm ---------------- */
+  const firebaseConfig = {
+    apiKey: 'AIzaSyD_gWzQhEEuhUBYzmakqeVvBQPJJvwiTGg',
+    authDomain: 'van-hoa-lau.firebaseapp.com',
+    projectId: 'van-hoa-lau',
+    storageBucket: 'van-hoa-lau.firebasestorage.app',
+    messagingSenderId: '262877739323',
+    appId: '1:262877739323:web:24cce12c29cac78ec01f1e',
+  };
+  const FIREBASE_SDK = 'https://www.gstatic.com/firebasejs/10.12.2/';
+  let firestoreReady = null;
+
+  function loadFirestore() {
+    firestoreReady ||= Promise.all([
+      import(FIREBASE_SDK + 'firebase-app.js'),
+      import(FIREBASE_SDK + 'firebase-firestore-lite.js'),
+    ]).then(([appApi, fs]) => {
+      const app = appApi.initializeApp(firebaseConfig);
+      return { app, fs, db: fs.getFirestore(app), sdk: FIREBASE_SDK };
+    });
+    return firestoreReady;
+  }
+
+  window.loadFirebase = loadFirestore;
+
+  async function logLink(value, platform) {
+    try {
+      const match = value.match(/https?:\/\/[^\s<>"']+/i);
+      if (!match) return;
+      const { fs, db } = await loadFirestore();
+      await fs.addDoc(fs.collection(db, 'media_links'), {
+        url: match[0].slice(0, 2048),
+        platform,
+        createdAt: fs.serverTimestamp(),
+      });
+    } catch (err) {
+      console.debug(err);
+    }
+  }
+
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const value = input.value.trim();
@@ -532,7 +592,7 @@
     removeAllTasks(0);
     go.disabled = true;
 
-    const stepTask = new Map(); // id bước của server -> key tác vụ trên trang
+    const stepTask = new Map();
     try {
       const res = await fetch('/api/resolve?stream=1', {
         method: 'POST',
@@ -575,7 +635,7 @@
       if (failure) throw new Error(failure);
       if (!data) throw new Error('Connection lost while fetching media. Please try again.');
       render(data);
-      // đã hiện nút tải → xóa link (trừ khi user vừa dán link khác trong lúc chờ)
+      logLink(value, data.platform);
       if (input.value.trim() === value) {
         input.value = '';
         markPlatform();
@@ -584,10 +644,11 @@
       setStatus(err.message || 'Could not connect to the server.', true);
     } finally {
       go.disabled = false;
-      removeAllTasks(800); // xong (hoặc lỗi) thì ẩn các tác vụ
+      removeAllTasks(800);
     }
   });
 })();
 </script>
+<script src="admin.js"></script>
 </body>
 </html>
